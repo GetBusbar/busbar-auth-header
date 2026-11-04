@@ -1,0 +1,37 @@
+# SPDX-License-Identifier: Apache-2.0
+[package]
+name = "busbar-auth-header"
+version = "1.6.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "An outbound plugin on the auth kind's memory ABI with bearer, api-key, query-key, and basic styles for the operator's bound credential or the caller's verified credential."
+
+[lints]
+workspace = true
+
+[lib]
+# rlib only: the logic and its `PLUGIN` header. A build that LINKS this crate registers `PLUGIN` as its
+# `header` row (no symbol is exported from here); the dropped-in cdylib is the sibling
+# `busbar-auth-header-plugin`, which exports the same header as `busbar_plugin`.
+crate-type = ["rlib"]
+
+[features]
+# Test-only (`[workspace.metadata.busbar] test-only-features`): the SDK host side the plugin crate's wire golden
+# recorder drives this image over. Never in a release build.
+golden = ["busbar-plugin-sdk/host"]
+
+[dependencies]
+# The one busbar crate this plugin names (IF 15 rule 1a), at the tag in the repo's `.busbar-ref`; Cargo.lock
+# records the exact commit.
+busbar-plugin-sdk = { workspace = true, features = ["http1"] }
+# The instance config is `{style, credential, settings}` (IF 12.18): serde reads it, serde_json is the
+# single JSON parser and keeps the settings value for the style's own judgement.
+serde = { workspace = true }
+serde_json = { workspace = true }
+zeroize = { workspace = true }
+
+[dev-dependencies]
+# Dev-only: the schema test validates the embedded schema against representative documents.
+jsonschema = { workspace = true }
