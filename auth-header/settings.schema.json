@@ -1,0 +1,44 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Header auth outbound binding",
+  "description": "One instance is one outbound binding: a style, the credential's secret position and the style's settings. The credential is a secret reference core binds to {\"$secret\": n}; it is absent for a binding that only forwards the caller's credential. The settings are a closed bag of keys shared by the styles; values and style-specific defaults are checked when the instance opens, and no key is a credential.",
+  "type": "object",
+  "required": ["style"],
+  "properties": {
+    "style": {
+      "description": "The outbound style this instance presents.",
+      "enum": ["bearer", "api-key", "query-key", "basic"]
+    },
+    "credential": {"type":"object","required":["$secret"],"properties":{"$secret":{"type":"integer","minimum":1,"maximum":65535}},"additionalProperties":false},
+    "settings": {
+      "description": "A closed bag of keys shared by the outbound styles.",
+      "type": "object",
+      "default": {},
+      "properties": {
+        "header": {
+          "description": "Custom header name, checked when the style is bound. Any JSON value passes this schema."
+        },
+        "families": {
+          "description": "Credential-family presentations, checked when the style is bound. Any JSON value passes this schema."
+        },
+        "own": {
+          "description": "Own-credential presentation, checked when the style is bound. Any JSON value passes this schema."
+        },
+        "passthrough": {
+          "description": "Caller-credential presentation, checked when the style is bound. Any JSON value passes this schema."
+        },
+        "protocol": {
+          "description": "1.5.5 key, dropped on open whatever its value; no style reads it."
+        },
+        "param": {
+          "description": "Query parameter name, checked when the style is bound. Any JSON value passes this schema."
+        },
+        "user": {
+          "description": "The basic style's user (RFC 7617; non-blank, no colon or ASCII control character), checked when the style is bound; the credential is its password. Any JSON value passes this schema."
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "additionalProperties": false
+}
