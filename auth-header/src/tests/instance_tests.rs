@@ -154,6 +154,64 @@ fn note_line_reports_each_note_in_its_own_line() {
         .ends_with("check the key configuration protocol=twin header=x-api-key"));
 }
 
+/// Each note's whole line, for both causes, byte for byte the text 1.5.5's `format!` wrote, and of
+/// exactly its length (the reply takes the string over without a shrinking copy).
+#[test]
+fn note_line_writes_each_whole_line() {
+    for (cause, control, family) in [
+        (
+            Cause::InvalidByte,
+            "ASCII control character",
+            "e.g. a trailing newline",
+        ),
+        (Cause::NotUtf8, "not valid UTF-8", "not valid UTF-8"),
+    ] {
+        let (header, protocol, param) = ("x-api-key", "twin", "api_key");
+        for (note, expected) in [
+            (
+                style::Note::Header(header.to_string()),
+                format!(
+                    "egress credential contains invalid header bytes ({control}); omitting auth \
+                     header — upstream will reject with 401 header={header}"
+                ),
+            ),
+            (
+                style::Note::Bearer(protocol.to_string()),
+                format!(
+                    "authorization credential contains invalid header bytes ({control}); omitting \
+                     auth header — upstream will reject with 401 protocol={protocol}"
+                ),
+            ),
+            (
+                style::Note::Query(param.to_string()),
+                format!(
+                    "egress credential contains invalid bytes ({control}); omitting the auth query \
+                     parameter — upstream will reject with 401 param={param}"
+                ),
+            ),
+            (
+                style::Note::Family(protocol.to_string(), header.to_string()),
+                format!(
+                    "auth credential contains bytes invalid for an HTTP header value ({family}); \
+                     omitting the credential header — upstream will return 401, check the key \
+                     configuration protocol={protocol} header={header}"
+                ),
+            ),
+        ] {
+            let (_, _, text) = note_line(&note, cause);
+            assert_eq!(text, expected);
+            assert_eq!(text.capacity(), text.len());
+            let borrowed = match &note {
+                style::Note::Header(h) => style::Note::Header(h.as_str()),
+                style::Note::Bearer(p) => style::Note::Bearer(p.as_str()),
+                style::Note::Query(p) => style::Note::Query(p.as_str()),
+                style::Note::Family(p, h) => style::Note::Family(p.as_str(), h.as_str()),
+            };
+            assert_eq!(note_line(&borrowed, cause).2, expected);
+        }
+    }
+}
+
 /// A caller's credential is presented by reference with the bytes the owned presentation builds,
 /// a bearer longer than the stack stage included; one no header value may carry emits nothing.
 #[test]

@@ -80,33 +80,46 @@ impl Refusal {
 }
 
 /// A credential a binding could not present for bytes invalid in a header value, as the
-/// diagnostic it raises.
+/// diagnostic it raises. `S` is the text of its names: owned where a binding keeps the note, a
+/// borrow of the binding's own names where a request raises it and drops it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Note {
+pub enum Note<S = String> {
     /// A static header omitted for invalid bytes (`diag::APIKEY_INVALID_BYTES`, `BUSBAR-4013`),
     /// naming the header.
-    Header(String),
+    Header(S),
     /// A bearer omitted for invalid bytes (`diag::AUTH_INVALID_HEADER_BYTES`, `BUSBAR-7087`),
     /// naming the protocol.
-    Bearer(String),
+    Bearer(S),
     /// A credential-family table's credential omitted for invalid bytes, naming the protocol, then
     /// the header.
-    Family(String, String),
+    Family(S, S),
     /// A query-parameter credential ([`QUERY_KEY`]) omitted for invalid bytes, naming the
     /// parameter. It raises the same diagnostic id as [`Note::Header`] (`BUSBAR-4013`, whose text
     /// is about an omitted api-key credential); the line says `param=` where that one says
     /// `header=`.
-    Query(String),
+    Query(S),
 }
 
-impl Note {
+impl<S: AsRef<str>> Note<S> {
     /// The names the note carries, as `(header or parameter, protocol)`: a bearer's header is
     /// [`BEARER_HEADER`]; the protocol is empty where the note names none.
     pub fn names(&self) -> (&str, &str) {
         match self {
-            Note::Header(h) | Note::Query(h) => (h, ""),
-            Note::Bearer(p) => (BEARER_HEADER, p),
-            Note::Family(p, h) => (h, p),
+            Note::Header(h) | Note::Query(h) => (h.as_ref(), ""),
+            Note::Bearer(p) => (BEARER_HEADER, p.as_ref()),
+            Note::Family(p, h) => (h.as_ref(), p.as_ref()),
+        }
+    }
+}
+
+impl Note<&str> {
+    /// The note with its names owned.
+    fn to_owned_note(&self) -> Note {
+        match *self {
+            Note::Header(h) => Note::Header(h.to_owned()),
+            Note::Bearer(p) => Note::Bearer(p.to_owned()),
+            Note::Family(p, h) => Note::Family(p.to_owned(), h.to_owned()),
+            Note::Query(p) => Note::Query(p.to_owned()),
         }
     }
 }
@@ -161,7 +174,15 @@ impl Binding {
 
     /// The note for a caller's `credential` that [`Self::present_passthrough`] presented as
     /// nothing; none for an empty one (no credential, nothing to report).
+    #[cfg(test)]
     pub fn passthrough_note(&self, credential: &str) -> Option<Note> {
+        self.passthrough_note_ref(credential)
+            .map(|note| note.to_owned_note())
+    }
+
+    /// [`Self::passthrough_note`], its names borrowed from the binding: what a request raises,
+    /// with no copy of the names.
+    pub(crate) fn passthrough_note_ref(&self, credential: &str) -> Option<Note<&str>> {
         (!self.scheme.empty_after_trim(credential, Mode::Passthrough)).then(|| {
             unpresented(
                 &self.scheme,
@@ -327,25 +348,22 @@ fn raw_trim(setting: &str, p: &Presentation) -> Result<(), Refusal> {
 }
 
 /// The note for a non-empty credential the selected static presentation could not emit.
-fn unpresented(
-    scheme: &StaticScheme,
+fn unpresented<'a>(
+    scheme: &'a StaticScheme,
     credential: &str,
     (mode, query): (Mode, bool),
-    protocol: &str,
-) -> Note {
+    protocol: &'a str,
+) -> Note<&'a str> {
     let p = scheme.presentation(credential, mode);
-    let field_name = p
-        .header
-        .clone()
-        .unwrap_or_else(|| BEARER_HEADER.to_string());
+    let field_name = p.header.as_deref().unwrap_or(BEARER_HEADER);
     if query {
         Note::Query(field_name)
     } else if !scheme.families.is_empty() {
-        Note::Family(protocol.to_string(), field_name)
+        Note::Family(protocol, field_name)
     } else if p.header.is_some() {
         Note::Header(field_name)
     } else {
-        Note::Bearer(protocol.to_string())
+        Note::Bearer(protocol)
     }
 }
 
@@ -402,6 +420,7 @@ pub fn open_binding(
                 (Mode::Own, style == QUERY_KEY),
                 &protocol,
             )
+            .to_owned_note()
         });
     Ok(Binding {
         scheme,
