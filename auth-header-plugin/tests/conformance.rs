@@ -1260,7 +1260,7 @@ fn outbound_statement_facts_cover_exactly_the_four_exercised_styles() {
         .iter()
         .map(|style| style.name.as_str())
         .collect::<Vec<_>>();
-    styles.sort_unstable();
+    styles.sort();
     assert_eq!(styles, ["api-key", "bearer", "query-key", "x-goog-api-key"]);
     for style in &tail.styles {
         assert_eq!(style.points, auth::POINT_HEAD);
