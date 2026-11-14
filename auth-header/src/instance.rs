@@ -158,8 +158,19 @@ pub(crate) fn note_line<S: AsRef<str>>(n: &Note<S>, cause: Cause) -> (u32, u8, S
             header.as_ref(),
         ),
     };
-    let text = formatted(format_args!("{head}{what}{tail}{first}{sep}{second}"));
+    let text = line(&[head, what, tail, first, sep, second]);
     (id, SEVERITY_WARN, text)
+}
+
+/// `parts` joined into one string of exactly their length: one allocation, which the reply's
+/// `Box<str>` then takes over without a shrinking copy (a `format!` reserves an estimate and the
+/// conversion reallocates down to the length).
+fn line(parts: &[&str]) -> String {
+    let mut text = String::with_capacity(parts.iter().map(|p| p.len()).sum());
+    for part in parts {
+        text.push_str(part);
+    }
+    text
 }
 
 /// Raise `note`'s diagnostic for `cause` ([`note_line`]) in this call's reply.
