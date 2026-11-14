@@ -115,7 +115,7 @@ fn an_unpresentable_own_credential_is_noted_on_each_request_not_at_open() {
     );
     assert_eq!(diags.iter().count(), 0, "nothing at open");
     let note = h
-        .with_binding(handle, |b| b.own_note().cloned())
+        .with_binding(handle, |b| b.own_note().map(|n| n.owned()))
         .flatten()
         .expect("the per-request note");
     let (id, severity, text) = note_line(&note, Cause::InvalidByte);
@@ -123,7 +123,10 @@ fn an_unpresentable_own_credential_is_noted_on_each_request_not_at_open() {
     assert_eq!(severity, SEVERITY_WARN);
     assert!(text.ends_with("upstream will reject with 401 header=api-key"));
     let (fine, _) = open(&h, style::API_KEY, Some("good"), r#"{"header":"api-key"}"#);
-    assert_eq!(h.with_binding(fine, |b| b.own_note().cloned()), Some(None));
+    assert_eq!(
+        h.with_binding(fine, |b| b.own_note().map(|n| n.owned())),
+        Some(None)
+    );
 }
 
 #[test]
@@ -367,8 +370,9 @@ fn keep_refresh_retire_are_ordered() {
         .handles
         .read()
         .unwrap()
-        .values()
-        .map(|(g, _)| *g)
+        .by_generation
+        .keys()
+        .copied()
         .collect();
     assert_eq!(held, [2]);
     assert!(!h.outbound_ready(a) && h.outbound_ready(b));

@@ -5,7 +5,7 @@
 //! ([`OutboundPlugin`]). No token cache, no waker, no waiting tickets: a header binding never mints
 //! and never pends.
 
-use std::collections::HashMap;
+use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{PoisonError, RwLock};
 use std::task::Poll;
@@ -19,9 +19,9 @@ use busbar_contract::abi::sdk::auth_outbound::{
 use busbar_contract::abi::sdk::conn::Host;
 use busbar_contract::abi::sdk::cred::Parts;
 use busbar_contract::abi::sdk::exchange::Op;
-use busbar_contract::abi::sdk::life::{self, Refusal as LifecycleRefusal};
+use busbar_contract::abi::sdk::life::Refusal as LifecycleRefusal;
 
-use crate::style::{self, Binding, Note};
+use crate::style::{self, formatted, Binding, Note};
 
 /// The index of each diagnostic id in the Statement (`crate::DIAG_IDS`).
 pub(crate) mod diag {
@@ -45,29 +45,59 @@ const FIELD_FLAGS: u32 = FIELD_SENSITIVE;
 /// Every key is read by a style or is a provider key the kernel writes into each style's settings
 /// ([`style::known_key`]); unknown keys are refused by name.
 fn settings(b: &[u8]) -> Result<(), LifecycleRefusal> {
-    let m = life::settings_object(b).inspect_err(|_| {
+    let Some(m) = style::parse_object(b) else {
         tracing::info!(
             module = "header",
             reason = "not_object",
             "header settings refused"
         );
-    })?;
-    let unknown: Vec<String> = m
-        .keys()
-        .filter(|k| !style::known_key(k))
-        .map(|k| format!("settings.{}: unknown key", k.escape_default()))
-        .collect();
-    if unknown.is_empty() {
+        return Err(LifecycleRefusal::failed("settings: must be a JSON object"));
+    };
+    if m.keys().all(|k| style::known_key(k)) {
+        return Ok(());
+    }
+    let lines = formatted(format_args!("{}", UnknownKeys(&m)));
+    tracing::info!(
+        module = "header",
+        reason = "unknown_key",
+        refusal = %lines,
+        "header settings refused"
+    );
+    Err(LifecycleRefusal::failed(lines))
+}
+
+/// One `settings.<key>: unknown key` line per key no style reads, in the settings' key order.
+struct UnknownKeys<'a>(&'a style::Settings);
+
+impl fmt::Display for UnknownKeys<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut first = true;
+        for key in self.0.keys() {
+            if style::known_key(key) {
+                continue;
+            }
+            if !first {
+                f.write_str("\n")?;
+            }
+            first = false;
+            write!(f, "settings.{}: unknown key", key.escape_default())?;
+        }
         Ok(())
-    } else {
-        let lines = unknown.join("\n");
-        tracing::info!(
-            module = "header",
-            reason = "unknown_key",
-            refusal = %lines,
-            "header settings refused"
-        );
-        Err(LifecycleRefusal::failed(lines))
+    }
+}
+
+/// The refusals' lines joined by `; `, written where they are logged.
+struct Joined<'a>(&'a [style::Refusal]);
+
+impl fmt::Display for Joined<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for (i, refusal) in self.0.iter().enumerate() {
+            if i > 0 {
+                f.write_str("; ")?;
+            }
+            write!(f, "{refusal}")?;
+        }
+        Ok(())
     }
 }
 
@@ -83,52 +113,67 @@ pub(crate) enum Cause {
 /// The diagnostic a note raises for `cause`: the message, then the line's named values as
 /// ` name=value` (names and reasons only, never credential bytes). A caller credential that is not
 /// valid UTF-8 says so, in place of 1.5.5's reason (it need hold no control character).
-pub(crate) fn note_line(n: &Note, cause: Cause) -> (u32, u8, String) {
+pub(crate) fn note_line<S: AsRef<str>>(n: &Note<S>, cause: Cause) -> (u32, u8, String) {
     let (control, family) = match cause {
         Cause::InvalidByte => ("ASCII control character", "e.g. a trailing newline"),
         Cause::NotUtf8 => ("not valid UTF-8", "not valid UTF-8"),
     };
-    match n {
+    // The line is `{head}{what}{tail}{first}{sep}{second}`: the parts differ per note, the words
+    // are fixed.
+    let (id, head, what, tail, first, sep, second) = match n {
         Note::Header(header) => (
             diag::APIKEY_INVALID_BYTES,
-            SEVERITY_WARN,
-            format!(
-                "egress credential contains invalid header bytes ({control}); omitting auth \
-                 header — upstream will reject with 401 header={header}"
-            ),
+            "egress credential contains invalid header bytes (",
+            control,
+            "); omitting auth header — upstream will reject with 401 header=",
+            header.as_ref(),
+            "",
+            "",
         ),
         Note::Bearer(protocol) => (
             diag::AUTH_INVALID_HEADER_BYTES,
-            SEVERITY_WARN,
-            format!(
-                "authorization credential contains invalid header bytes ({control}); omitting \
-                 auth header — upstream will reject with 401 protocol={protocol}"
-            ),
+            "authorization credential contains invalid header bytes (",
+            control,
+            "); omitting auth header — upstream will reject with 401 protocol=",
+            protocol.as_ref(),
+            "",
+            "",
         ),
         Note::Query(param) => (
             diag::APIKEY_INVALID_BYTES,
-            SEVERITY_WARN,
-            format!(
-                "egress credential contains invalid bytes ({control}); omitting the auth query \
-                 parameter — upstream will reject with 401 param={param}"
-            ),
+            "egress credential contains invalid bytes (",
+            control,
+            "); omitting the auth query parameter — upstream will reject with 401 param=",
+            param.as_ref(),
+            "",
+            "",
         ),
         Note::Family(protocol, header) => (
             diag::CREDENTIAL_INVALID_BYTES,
-            SEVERITY_WARN,
-            format!(
-                "auth credential contains bytes invalid for an HTTP header value ({family}); \
-                 omitting the credential header — upstream will return 401, check the key \
-                 configuration protocol={protocol} header={header}"
-            ),
+            "auth credential contains bytes invalid for an HTTP header value (",
+            family,
+            "); omitting the credential header — upstream will return 401, check the key configuration protocol=",
+            protocol.as_ref(),
+            " header=",
+            header.as_ref(),
         ),
-    }
+    };
+    let text = formatted(format_args!("{head}{what}{tail}{first}{sep}{second}"));
+    (id, SEVERITY_WARN, text)
 }
 
 /// Raise `note`'s diagnostic for `cause` ([`note_line`]) in this call's reply.
-fn raise(out: &mut FieldsWriter<'_>, note: &Note, cause: Cause) {
+fn raise(out: &mut FieldsWriter<'_>, note: &Note<&str>, cause: Cause) {
     let (id, severity, text) = note_line(note, cause);
     out.diag(id, severity, text);
+}
+
+/// The kept bindings, by handle, and each generation's handles, so retiring a generation removes
+/// exactly its own.
+#[derive(Debug, Default)]
+struct Handles {
+    bindings: foldhash::HashMap<u64, Binding>,
+    by_generation: foldhash::HashMap<u64, Vec<u64>>,
 }
 
 /// One plugin instance.
@@ -136,7 +181,7 @@ fn raise(out: &mut FieldsWriter<'_>, note: &Note, cause: Cause) {
 pub struct Header {
     generation: AtomicU64,
     next_handle: AtomicU64,
-    handles: RwLock<HashMap<u64, (u64, Binding)>>,
+    handles: RwLock<Handles>,
 }
 
 impl Header {
@@ -145,7 +190,7 @@ impl Header {
         Self {
             generation: AtomicU64::new(generation),
             next_handle: AtomicU64::new(1),
-            handles: RwLock::new(HashMap::new()),
+            handles: RwLock::new(Handles::default()),
         }
     }
 
@@ -154,7 +199,12 @@ impl Header {
         let handle = self.next_handle.fetch_add(1, Ordering::Relaxed);
         let mut handles = self.handles.write().unwrap_or_else(PoisonError::into_inner);
         let generation = self.generation.load(Ordering::Acquire);
-        handles.insert(handle, (generation, binding));
+        handles.bindings.insert(handle, binding);
+        handles
+            .by_generation
+            .entry(generation)
+            .or_default()
+            .push(handle);
         handle
     }
 
@@ -163,8 +213,9 @@ impl Header {
         self.handles
             .read()
             .unwrap_or_else(PoisonError::into_inner)
+            .bindings
             .get(&handle)
-            .map(|(_, b)| f(b))
+            .map(f)
     }
 }
 
@@ -196,7 +247,7 @@ impl OutboundPlugin for Header {
                         module = "header",
                         style,
                         reason = "unpresentable_credential",
-                        param = param.as_str(),
+                        param,
                         "header binding opened with a credential it cannot present"
                     ),
                     Some(note) => {
@@ -215,16 +266,14 @@ impl OutboundPlugin for Header {
                 Ok(self.keep(binding))
             }
             Err(refusals) => {
-                let lines: Vec<String> = refusals.iter().map(style::Refusal::line).collect();
-
                 tracing::info!(
                     module = "header",
                     style,
                     reason = "binding_refused",
-                    refusal = %lines.join("; "),
+                    refusal = %Joined(&refusals),
                     "header binding refused"
                 );
-                let mut lines = lines.into_iter();
+                let mut lines = refusals.iter().map(style::Refusal::line);
                 let first = lines.next().unwrap_or_default();
                 Err(lines.fold(OpenRefusal::new(first), OpenRefusal::and))
             }
@@ -249,7 +298,7 @@ impl OutboundPlugin for Header {
                 }
 
                 if let Some(note) = b.own_note() {
-                    raise(out, note, Cause::InvalidByte);
+                    raise(out, &note, Cause::InvalidByte);
                 }
             }),
             CredentialMode::Passthrough => {
@@ -337,10 +386,12 @@ impl OutboundPlugin for Header {
 
     /// The generation's handles go.
     fn retire(&self, generation: u64) {
-        self.handles
-            .write()
-            .unwrap_or_else(PoisonError::into_inner)
-            .retain(|_, (g, _)| *g != generation);
+        let mut handles = self.handles.write().unwrap_or_else(PoisonError::into_inner);
+        if let Some(retired) = handles.by_generation.remove(&generation) {
+            for handle in retired {
+                handles.bindings.remove(&handle);
+            }
+        }
     }
 }
 

@@ -114,8 +114,8 @@ fn header_value_rule_is_the_header_value_type_rule() {
 /// presents as `x-api-key` with its leading whitespace trimmed, an OAuth token as a bearer, and a
 /// credential of neither family by the mode — own as `x-api-key`, a caller's as a bearer.
 fn family_scheme() -> StaticScheme {
-    StaticScheme {
-        families: vec![
+    StaticScheme::new(
+        vec![
             Family {
                 prefix: "sk-ant-api".to_string(),
                 presented: Presentation {
@@ -128,9 +128,9 @@ fn family_scheme() -> StaticScheme {
                 presented: Presentation::BEARER,
             },
         ],
-        own: Presentation::raw("x-api-key"),
-        passthrough: Presentation::BEARER,
-    }
+        Presentation::raw("x-api-key"),
+        Presentation::BEARER,
+    )
 }
 
 #[test]
@@ -168,8 +168,8 @@ fn a_family_table_presents_by_prefix_then_by_mode() {
 /// Overlapping rows: the first matching row wins, not the most specific or the last.
 #[test]
 fn the_first_matching_family_row_wins() {
-    let s = StaticScheme {
-        families: vec![
+    let s = StaticScheme::new(
+        vec![
             Family {
                 prefix: "sk-".to_string(),
                 presented: Presentation::BEARER,
@@ -179,9 +179,9 @@ fn the_first_matching_family_row_wins() {
                 presented: Presentation::raw("x-api-key"),
             },
         ],
-        own: Presentation::raw("x-own"),
-        passthrough: Presentation::BEARER,
-    };
+        Presentation::raw("x-own"),
+        Presentation::BEARER,
+    );
     assert_eq!(
         s.present("sk-ant-x", Mode::Own).plain(),
         vec![("authorization".to_string(), "Bearer sk-ant-x".to_string())],
