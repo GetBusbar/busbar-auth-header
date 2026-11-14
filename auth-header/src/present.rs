@@ -13,7 +13,7 @@ use busbar_contract::header::is_legal_header_value;
 use foldhash::HashMapExt;
 use serde::de::{self, Deserializer, MapAccess, Visitor};
 use serde::Deserialize;
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 /// One presented field: its name and its value, the value (credential material) wiped on drop
 /// (BUSBAR-1.6.0.md THE DESIGN §6: "auth material is zeroised").
@@ -316,8 +316,10 @@ pub(crate) fn trim_ows(s: &str) -> &str {
     s.trim_matches([' ', '\t'])
 }
 
-/// The longest bearer value [`StaticScheme::present_with`] stages on the stack.
-pub const STACK_VALUE: usize = 1024;
+/// The longest bearer value [`StaticScheme::present_with`] stages on the stack: an API key fits;
+/// a longer bearer (a JWT) takes one exact-size heap buffer rather than a 1 KiB zeroed probe per
+/// call (LR-116).
+pub const STACK_VALUE: usize = 512;
 
 /// The header a bearer presents in.
 pub(crate) const BEARER_HEADER: &str = "authorization";
@@ -326,19 +328,31 @@ pub(crate) const BEARER_HEADER: &str = "authorization";
 const BEARER_PREFIX: &[u8] = b"Bearer ";
 
 /// Run `f` over `Bearer <key>` (the bytes `token_value` builds), staged on the stack when it
-/// fits [`STACK_VALUE`], else in a heap buffer; either is wiped when it drops.
+/// fits [`STACK_VALUE`], else in a heap buffer; either is wiped when it drops. Only the staged
+/// prefix of the stack buffer ever holds credential bytes, so only that prefix is wiped: a whole
+/// [`STACK_VALUE`] volatile wipe per request would cost more than the presentation itself.
 fn with_bearer(key: &str, f: impl FnOnce(&[u8])) {
     let len = BEARER_PREFIX.len() + key.len();
     if len <= STACK_VALUE {
-        let mut buf = Zeroizing::new([0_u8; STACK_VALUE]);
-        buf[..BEARER_PREFIX.len()].copy_from_slice(BEARER_PREFIX);
-        buf[BEARER_PREFIX.len()..len].copy_from_slice(key.as_bytes());
-        f(&buf[..len]);
+        let mut buf = [0_u8; STACK_VALUE];
+        let staged = Wiped(&mut buf[..len]);
+        staged.0[..BEARER_PREFIX.len()].copy_from_slice(BEARER_PREFIX);
+        staged.0[BEARER_PREFIX.len()..].copy_from_slice(key.as_bytes());
+        f(staged.0);
     } else {
-        let mut value = Zeroizing::new(Vec::with_capacity(len));
-        value.extend_from_slice(BEARER_PREFIX);
-        value.extend_from_slice(key.as_bytes());
+        let mut value = Zeroizing::new(vec![0_u8; len]);
+        value[..BEARER_PREFIX.len()].copy_from_slice(BEARER_PREFIX);
+        value[BEARER_PREFIX.len()..].copy_from_slice(key.as_bytes());
         f(&value);
+    }
+}
+
+/// A staged stack slice, wiped when it drops (also on unwind out of the caller's closure).
+struct Wiped<'a>(&'a mut [u8]);
+
+impl Drop for Wiped<'_> {
+    fn drop(&mut self) {
+        self.0.zeroize();
     }
 }
 
