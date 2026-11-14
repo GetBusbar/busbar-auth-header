@@ -324,7 +324,7 @@ impl OutboundPlugin for Header {
                         for chunk in raw.utf8_chunks() {
                             busbar_contract::secure::append_str(&mut lossy, chunk.valid());
                             if !chunk.invalid().is_empty() {
-                                busbar_contract::secure::append_str(&mut lossy, (char::REPLACEMENT_CHARACTER).encode_utf8(&mut [0; 4]));
+                                busbar_contract::secure::append_str(&mut lossy, char::REPLACEMENT_CHARACTER.encode_utf8(&mut [0; 4]));
                             }
                         }
                         if let Some(note) = b.passthrough_note(&lossy) {
