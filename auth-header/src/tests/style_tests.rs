@@ -9,6 +9,18 @@ use super::*;
 
 use crate::test_support::Plain;
 
+/// A kept copy of a borrowed note, to compare and to hold past the binding it names.
+impl Note<&str> {
+    pub(crate) fn owned(&self) -> Note {
+        match *self {
+            Note::Header(h) => Note::Header(h.to_string()),
+            Note::Bearer(p) => Note::Bearer(p.to_string()),
+            Note::Family(p, h) => Note::Family(p.to_string(), h.to_string()),
+            Note::Query(q) => Note::Query(q.to_string()),
+        }
+    }
+}
+
 impl Binding {
     /// The fields a caller's credential presents — [`Mode::Passthrough`]: what the production
     /// [`Self::present_passthrough`] emits by reference, copied into owned fields.
@@ -45,7 +57,7 @@ fn open(
         .as_ref()
         .ok()
         .and_then(Binding::own_note)
-        .cloned()
+        .map(|n| n.owned())
         .into_iter()
         .collect();
     (r, notes)
@@ -134,7 +146,9 @@ fn a_note_names_the_bound_protocol_and_a_callers_credential_raises_its_own() {
         .plain()
         .is_empty());
     assert_eq!(
-        binding.passthrough_note("sk-ant-api03-bad\nkey"),
+        binding
+            .passthrough_note("sk-ant-api03-bad\nkey")
+            .map(|n| n.owned()),
         Some(Note::Family(
             "twin-fam".to_string(),
             "x-api-key".to_string()
@@ -705,14 +719,14 @@ fn a_trim_start_with_no_header_is_refused_by_name() {
 fn a_callers_unpresentable_credential_is_noted_by_its_passthrough_presentation() {
     let query = open(QUERY_KEY, None, "{}").0.expect("opens");
     assert_eq!(
-        query.passthrough_note("bad\nkey"),
+        query.passthrough_note("bad\nkey").map(|n| n.owned()),
         Some(Note::Query(QUERY_KEY_DEFAULT_PARAM.to_string()))
     );
     let named = open(QUERY_KEY, None, r#"{"param":"api_key"}"#)
         .0
         .expect("opens");
     assert_eq!(
-        named.passthrough_note("bad\nkey"),
+        named.passthrough_note("bad\nkey").map(|n| n.owned()),
         Some(Note::Query("api_key".to_string()))
     );
     let split = open(
@@ -722,9 +736,12 @@ fn a_callers_unpresentable_credential_is_noted_by_its_passthrough_presentation()
     )
     .0
     .expect("opens");
-    assert_eq!(split.own_note(), Some(&Note::Header("x-own".to_string())));
     assert_eq!(
-        split.passthrough_note("bad\ncaller"),
+        split.own_note().map(|n| n.owned()),
+        Some(Note::Header("x-own".to_string()))
+    );
+    assert_eq!(
+        split.passthrough_note("bad\ncaller").map(|n| n.owned()),
         Some(Note::Header("x-caller".to_string()))
     );
 }
