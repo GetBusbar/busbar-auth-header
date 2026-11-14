@@ -316,8 +316,10 @@ pub(crate) fn trim_ows(s: &str) -> &str {
     s.trim_matches([' ', '\t'])
 }
 
-/// The longest bearer value [`StaticScheme::present_with`] stages on the stack.
-pub const STACK_VALUE: usize = 1024;
+/// The longest bearer value [`StaticScheme::present_with`] stages on the stack: an API key fits;
+/// a longer bearer (a JWT) takes one exact-size heap buffer rather than a 1 KiB zeroed probe per
+/// call (LR-116).
+pub const STACK_VALUE: usize = 512;
 
 /// The header a bearer presents in.
 pub(crate) const BEARER_HEADER: &str = "authorization";
@@ -335,9 +337,9 @@ fn with_bearer(key: &str, f: impl FnOnce(&[u8])) {
         buf[BEARER_PREFIX.len()..len].copy_from_slice(key.as_bytes());
         f(&buf[..len]);
     } else {
-        let mut value = Zeroizing::new(Vec::with_capacity(len));
-        value.extend_from_slice(BEARER_PREFIX);
-        value.extend_from_slice(key.as_bytes());
+        let mut value = Zeroizing::new(vec![0_u8; len]);
+        value[..BEARER_PREFIX.len()].copy_from_slice(BEARER_PREFIX);
+        value[BEARER_PREFIX.len()..].copy_from_slice(key.as_bytes());
         f(&value);
     }
 }
