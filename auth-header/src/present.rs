@@ -336,8 +336,8 @@ fn with_bearer(key: &str, f: impl FnOnce(&[u8])) {
         f(&buf[..len]);
     } else {
         let mut value = Zeroizing::new(Vec::with_capacity(len));
-        value.extend_from_slice(BEARER_PREFIX);
-        value.extend_from_slice(key.as_bytes());
+        busbar_contract::secure::append(&mut value, BEARER_PREFIX);
+        busbar_contract::secure::append(&mut value, key.as_bytes());
         f(&value);
     }
 }

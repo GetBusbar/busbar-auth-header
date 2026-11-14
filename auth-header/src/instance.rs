@@ -322,9 +322,9 @@ impl OutboundPlugin for Header {
                             raw.len().saturating_mul(3).min(4096),
                         ));
                         for chunk in raw.utf8_chunks() {
-                            lossy.push_str(chunk.valid());
+                            busbar_contract::secure::append_str(&mut lossy, chunk.valid());
                             if !chunk.invalid().is_empty() {
-                                lossy.push(char::REPLACEMENT_CHARACTER);
+                                busbar_contract::secure::append_str(&mut lossy, (char::REPLACEMENT_CHARACTER).encode_utf8(&mut [0; 4]));
                             }
                         }
                         if let Some(note) = b.passthrough_note(&lossy) {
