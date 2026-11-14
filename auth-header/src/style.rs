@@ -41,17 +41,8 @@ const BEARER_KEYS: &[&str] = &["families", "own", "passthrough", "protocol"];
 /// The keys `query-key` reads.
 const QUERY_KEYS: &[&str] = &["param"];
 
-/// The text `args` spell, composed once. It is called only where a refusal or a diagnostic is
-/// worded (a binding refused, a credential that cannot be presented), never for a request that is
-/// served.
-pub(crate) fn formatted(args: fmt::Arguments<'_>) -> String {
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "error: a refusal's or a diagnostic's text is composed once, only when a binding is refused or a credential cannot be presented"
-    )]
-    let text: String = fmt::format(args);
-    text
-}
+/// Refusal and diagnostic text is worded in the cold sibling (LR-157).
+pub(crate) use crate::cold::formatted;
 
 /// What a settings document holds: its keys (sorted, a repeated key keeping its last value), each
 /// value left as the JSON text it was written as, read into its type only when a style asks for it.
@@ -159,20 +150,6 @@ pub(crate) fn known_key(key: &str) -> bool {
         .any(|keys| keys.contains(&key))
 }
 
-/// One refusal per key `style` does not read, naming it, in the settings' key order.
-fn unknown_keys(m: &Settings, keys: &[&str]) -> Vec<Refusal> {
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "error: the refusals of one refused binding are gathered once, on the open path"
-    )]
-    let refusals: Vec<Refusal> = m
-        .keys()
-        .filter(|k| !keys.contains(&k.as_str()) && !PROVIDER_KEYS.contains(&k.as_str()))
-        .map(|k| settings_refusal(format_args!("unknown key `{}`", k.escape_default())))
-        .collect();
-    refusals
-}
-
 /// One finding that refuses a binding.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Refusal {
@@ -200,7 +177,7 @@ impl Refusal {
 }
 
 /// A settings finding worded by `args`.
-fn settings_refusal(args: fmt::Arguments<'_>) -> Refusal {
+pub(crate) fn settings_refusal(args: fmt::Arguments<'_>) -> Refusal {
     Refusal::Settings(Cow::Owned(formatted(args)))
 }
 
@@ -505,7 +482,7 @@ pub fn open_binding(
 ) -> Result<Binding, Vec<Refusal>> {
     let m = object(settings).map_err(|r| vec![r])?;
     if let Some(keys) = style_keys(style) {
-        let unknown = unknown_keys(&m, keys);
+        let unknown = crate::opening::unknown_keys(&m, keys);
         if !unknown.is_empty() {
             return Err(unknown);
         }
