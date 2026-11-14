@@ -205,8 +205,8 @@ fn settings_refusal(args: fmt::Arguments<'_>) -> Refusal {
 }
 
 /// A credential a binding could not present for bytes invalid in a header value, as the
-/// diagnostic it raises. `S` is the text it names: borrowed (`&str`) where it is raised, owned
-/// (`String`) where one is kept.
+/// diagnostic it raises. `S` is the text of its names: owned where a binding keeps the note, a
+/// borrow of the binding's own names where a request raises it and drops it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Note<S = String> {
     /// A static header omitted for invalid bytes (`diag::APIKEY_INVALID_BYTES`, `BUSBAR-4013`),
@@ -233,6 +233,18 @@ impl<S: AsRef<str>> Note<S> {
             Note::Header(h) | Note::Query(h) => (h.as_ref(), ""),
             Note::Bearer(p) => (BEARER_HEADER, p.as_ref()),
             Note::Family(p, h) => (h.as_ref(), p.as_ref()),
+        }
+    }
+}
+
+impl Note<&str> {
+    /// The note with its names owned.
+    fn to_owned_note(&self) -> Note {
+        match *self {
+            Note::Header(h) => Note::Header(h.to_owned()),
+            Note::Bearer(p) => Note::Bearer(p.to_owned()),
+            Note::Family(p, h) => Note::Family(p.to_owned(), h.to_owned()),
+            Note::Query(p) => Note::Query(p.to_owned()),
         }
     }
 }
@@ -287,26 +299,24 @@ impl Binding {
     }
 
     /// The note for a caller's `credential` that [`Self::present_passthrough`] presented as
-    /// nothing; none for an empty one (no credential, nothing to report). It names the binding's
-    /// own header and protocol by reference.
-    pub fn passthrough_note(&self, credential: &str) -> Option<Note<&str>> {
-        (!self.scheme.empty_after_trim(credential, Mode::Passthrough))
-            .then(|| self.note(self.scheme.pick(credential), Mode::Passthrough))
+    /// nothing; none for an empty one (no credential, nothing to report).
+    #[cfg(test)]
+    pub fn passthrough_note(&self, credential: &str) -> Option<Note> {
+        self.passthrough_note_ref(credential)
+            .map(|note| note.to_owned_note())
     }
 
-    /// The note for a non-empty credential whose selected static presentation could not emit.
-    fn note(&self, pick: Pick, mode: Mode) -> Note<&str> {
-        let p = self.scheme.presentation_of(pick, mode);
-        let field_name = p.header.as_deref().unwrap_or(BEARER_HEADER);
-        if self.query {
-            Note::Query(field_name)
-        } else if self.scheme.has_families() {
-            Note::Family(self.protocol.as_str(), field_name)
-        } else if p.header.is_some() {
-            Note::Header(field_name)
-        } else {
-            Note::Bearer(self.protocol.as_str())
-        }
+    /// [`Self::passthrough_note`], its names borrowed from the binding: what a request raises,
+    /// with no copy of the names.
+    pub(crate) fn passthrough_note_ref(&self, credential: &str) -> Option<Note<&str>> {
+        (!self.scheme.empty_after_trim(credential, Mode::Passthrough)).then(|| {
+            unpresented(
+                &self.scheme,
+                credential,
+                (Mode::Passthrough, self.query),
+                &self.protocol,
+            )
+        })
     }
 }
 
@@ -490,6 +500,26 @@ fn raw_trim(setting: fmt::Arguments<'_>, p: &Presentation) -> Result<(), Refusal
     Ok(())
 }
 
+/// The note for a non-empty credential the selected static presentation could not emit.
+fn unpresented<'a>(
+    scheme: &'a StaticScheme,
+    credential: &str,
+    (mode, query): (Mode, bool),
+    protocol: &'a str,
+) -> Note<&'a str> {
+    let p = scheme.presentation(credential, mode);
+    let field_name = p.header.as_deref().unwrap_or(BEARER_HEADER);
+    if query {
+        Note::Query(field_name)
+    } else if !scheme.families.is_empty() {
+        Note::Family(protocol, field_name)
+    } else if p.header.is_some() {
+        Note::Header(field_name)
+    } else {
+        Note::Bearer(protocol)
+    }
+}
+
 /// Bind `style` to `credential` under `settings` — `open_outbound`'s body. Never touches the
 /// network.
 ///
@@ -535,8 +565,16 @@ pub fn open_binding(
     } else {
         scheme.present(credential_text, Mode::Own)
     };
-    let own_pick = (!scheme.empty_after_trim(credential_text, Mode::Own) && own.is_empty())
-        .then(|| scheme.pick(credential_text));
+    let own_note =
+        (!scheme.empty_after_trim(credential_text, Mode::Own) && own.is_empty()).then(|| {
+            unpresented(
+                &scheme,
+                credential_text,
+                (Mode::Own, style == QUERY_KEY),
+                &protocol,
+            )
+            .to_owned_note()
+        });
     Ok(Binding {
         scheme,
         own,

@@ -5,7 +5,8 @@
 //! ([`OutboundPlugin`]). No token cache, no waker, no waiting tickets: a header binding never mints
 //! and never pends.
 
-use std::fmt;
+use std::collections::HashMap;
+use std::hash::{BuildHasherDefault, Hasher};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{PoisonError, RwLock};
 use std::task::Poll;
@@ -123,39 +124,46 @@ pub(crate) fn note_line<S: AsRef<str>>(n: &Note<S>, cause: Cause) -> (u32, u8, S
     let (id, head, what, tail, first, sep, second) = match n {
         Note::Header(header) => (
             diag::APIKEY_INVALID_BYTES,
-            "egress credential contains invalid header bytes (",
-            control,
-            "); omitting auth header — upstream will reject with 401 header=",
-            header.as_ref(),
-            "",
-            "",
+            SEVERITY_WARN,
+            line(&[
+                "egress credential contains invalid header bytes (",
+                control,
+                "); omitting auth header — upstream will reject with 401 header=",
+                header.as_ref(),
+            ]),
         ),
         Note::Bearer(protocol) => (
             diag::AUTH_INVALID_HEADER_BYTES,
-            "authorization credential contains invalid header bytes (",
-            control,
-            "); omitting auth header — upstream will reject with 401 protocol=",
-            protocol.as_ref(),
-            "",
-            "",
+            SEVERITY_WARN,
+            line(&[
+                "authorization credential contains invalid header bytes (",
+                control,
+                "); omitting auth header — upstream will reject with 401 protocol=",
+                protocol.as_ref(),
+            ]),
         ),
         Note::Query(param) => (
             diag::APIKEY_INVALID_BYTES,
-            "egress credential contains invalid bytes (",
-            control,
-            "); omitting the auth query parameter — upstream will reject with 401 param=",
-            param.as_ref(),
-            "",
-            "",
+            SEVERITY_WARN,
+            line(&[
+                "egress credential contains invalid bytes (",
+                control,
+                "); omitting the auth query parameter — upstream will reject with 401 param=",
+                param.as_ref(),
+            ]),
         ),
         Note::Family(protocol, header) => (
             diag::CREDENTIAL_INVALID_BYTES,
-            "auth credential contains bytes invalid for an HTTP header value (",
-            family,
-            "); omitting the credential header — upstream will return 401, check the key configuration protocol=",
-            protocol.as_ref(),
-            " header=",
-            header.as_ref(),
+            SEVERITY_WARN,
+            line(&[
+                "auth credential contains bytes invalid for an HTTP header value (",
+                family,
+                "); omitting the credential header — upstream will return 401, check the key \
+                 configuration protocol=",
+                protocol.as_ref(),
+                " header=",
+                header.as_ref(),
+            ]),
         ),
     };
     let text = line(&[head, what, tail, first, sep, second]);
@@ -173,19 +181,50 @@ fn line(parts: &[&str]) -> String {
     text
 }
 
+/// `parts` joined into one string of exactly their length: one allocation, which the reply's
+/// `Box<str>` then takes over without a shrinking copy (a `format!` reserves an estimate and the
+/// conversion reallocates down to the length).
+fn line(parts: &[&str]) -> String {
+    let mut text = String::with_capacity(parts.iter().map(|p| p.len()).sum());
+    for part in parts {
+        text.push_str(part);
+    }
+    text
+}
+
 /// Raise `note`'s diagnostic for `cause` ([`note_line`]) in this call's reply.
-fn raise(out: &mut FieldsWriter<'_>, note: &Note<&str>, cause: Cause) {
+fn raise<S: AsRef<str>>(out: &mut FieldsWriter<'_>, note: &Note<S>, cause: Cause) {
     let (id, severity, text) = note_line(note, cause);
     out.diag(id, severity, text);
 }
 
-/// The kept bindings, by handle, and each generation's handles, so retiring a generation removes
-/// exactly its own.
-#[derive(Debug, Default)]
-struct Handles {
-    bindings: foldhash::HashMap<u64, Binding>,
-    by_generation: foldhash::HashMap<u64, Vec<u64>>,
+/// The hasher of the handle table: handles are this instance's own counter values (never chosen by
+/// a caller), so a keyed hash buys no flooding resistance there, and SipHash on every per-request
+/// lookup is pure cost. One multiply spreads the sequential counter across the table's bucket and
+/// tag bits.
+#[derive(Debug, Default, Clone, Copy)]
+pub(crate) struct HandleHasher(u64);
+
+impl Hasher for HandleHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.write_u64(u64::from(b));
+        }
+    }
+
+    fn write_u64(&mut self, n: u64) {
+        self.0 = (self.0 ^ n)
+            .wrapping_mul(0x9E37_79B9_7F4A_7C15)
+            .rotate_left(26);
+    }
 }
+
+/// The handle table: handle to `(generation, binding)`.
+type Handles = HashMap<u64, (u64, Binding), BuildHasherDefault<HandleHasher>>;
 
 /// One plugin instance.
 #[derive(Debug)]
@@ -338,7 +377,7 @@ impl OutboundPlugin for Header {
                                 lossy.push(char::REPLACEMENT_CHARACTER);
                             }
                         }
-                        if let Some(note) = b.passthrough_note(&lossy) {
+                        if let Some(note) = b.passthrough_note_ref(&lossy) {
                             raise(out, &note, Cause::NotUtf8);
                         }
                         return;
@@ -353,7 +392,7 @@ impl OutboundPlugin for Header {
                     });
 
                     if !presented {
-                        if let Some(note) = b.passthrough_note(caller) {
+                        if let Some(note) = b.passthrough_note_ref(caller) {
                             raise(out, &note, Cause::InvalidByte);
                         }
                     }
