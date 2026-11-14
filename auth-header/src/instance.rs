@@ -165,7 +165,7 @@ pub(crate) fn note_line<S: AsRef<str>>(n: &Note<S>, cause: Cause) -> (u32, u8, S
 /// Raise `note`'s diagnostic for `cause` ([`note_line`]) in this call's reply.
 fn raise(out: &mut FieldsWriter<'_>, note: &Note<&str>, cause: Cause) {
     let (id, severity, text) = note_line(note, cause);
-    out.diag(id, severity, text);
+    crate::cold::diag(out, id, severity, text);
 }
 
 /// The kept bindings, by handle, and each generation's handles, so retiring a generation removes
@@ -318,13 +318,13 @@ impl OutboundPlugin for Header {
                         return;
                     }
                     if !raw.is_empty() && caller.is_empty() {
-                        let mut lossy = zeroize::Zeroizing::new(String::with_capacity(
+                        let mut lossy = busbar_contract::secure::SecureString::with_capacity(
                             raw.len().saturating_mul(3).min(4096),
-                        ));
+                        );
                         for chunk in raw.utf8_chunks() {
-                            busbar_contract::secure::append_str(&mut lossy, chunk.valid());
+                            lossy.push_str(chunk.valid());
                             if !chunk.invalid().is_empty() {
-                                busbar_contract::secure::append_str(&mut lossy, char::REPLACEMENT_CHARACTER.encode_utf8(&mut [0; 4]));
+                                lossy.push(char::REPLACEMENT_CHARACTER);
                             }
                         }
                         if let Some(note) = b.passthrough_note(&lossy) {

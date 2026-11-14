@@ -6,7 +6,7 @@
 //! request-path modules present that field by reference.
 
 use busbar_contract::abi::sdk::cred::Cred;
-use zeroize::Zeroizing;
+use busbar_contract::secure::SecureVec;
 
 use crate::present::{Field, Mode, StaticScheme};
 use crate::style::{settings_refusal, Refusal, Settings, PROVIDER_KEYS};
@@ -21,7 +21,7 @@ impl StaticScheme {
         self.present_with(credential, mode, |name, value| {
             field = Some((
                 String::from_utf8_lossy(name).into_owned(),
-                Cred::captured(Zeroizing::new(value.to_vec())),
+                Cred::captured(SecureVec::from(value)),
             ));
         });
         field.map_or_else(Vec::new, |one| vec![one])

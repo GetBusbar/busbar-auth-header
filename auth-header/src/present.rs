@@ -10,10 +10,10 @@ use std::fmt;
 
 use busbar_contract::abi::sdk::cred::Cred;
 use busbar_contract::header::is_legal_header_value;
+use busbar_contract::secure::SecureVec;
 use foldhash::HashMapExt;
 use serde::de::{self, Deserializer, MapAccess, Visitor};
 use serde::Deserialize;
-use zeroize::{Zeroize, Zeroizing};
 
 /// One presented field: its name and its value, the value (credential material) wiped on drop
 /// (BUSBAR-1.6.0.md THE DESIGN §6: "auth material is zeroised").
@@ -321,7 +321,7 @@ fn with_bearer(key: &str, f: impl FnOnce(&[u8])) {
         staged.0[BEARER_PREFIX.len()..].copy_from_slice(key.as_bytes());
         f(staged.0);
     } else {
-        let mut value = Zeroizing::new(vec![0_u8; len]);
+        let mut value = SecureVec::zeroed(len);
         value[..BEARER_PREFIX.len()].copy_from_slice(BEARER_PREFIX);
         value[BEARER_PREFIX.len()..].copy_from_slice(key.as_bytes());
         f(&value);
@@ -333,7 +333,10 @@ struct Wiped<'a>(&'a mut [u8]);
 
 impl Drop for Wiped<'_> {
     fn drop(&mut self) {
-        self.0.zeroize();
+        // A plain fill, kept by black_box (as busbar_contract::secure's hot wipes are): only the
+        // staged prefix ever held credential bytes.
+        self.0.fill(0);
+        std::hint::black_box(&*self.0);
     }
 }
 

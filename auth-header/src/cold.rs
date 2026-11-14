@@ -23,3 +23,17 @@ pub(crate) fn formatted(args: fmt::Arguments<'_>) -> String {
 pub(crate) fn joined(parts: &[&str]) -> String {
     parts.concat()
 }
+
+/// Raise one diagnostic line in this call's reply. Called only when a credential cannot be
+/// presented, never for a request that is served (decision 8 keeps diagnostics off the request
+/// path proper).
+#[cold]
+#[inline(never)]
+pub(crate) fn diag(
+    out: &mut busbar_contract::abi::sdk::auth_outbound::FieldsWriter<'_>,
+    id: u32,
+    severity: u8,
+    text: String,
+) {
+    out.diag(id, severity, text);
+}

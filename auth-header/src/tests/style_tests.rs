@@ -29,9 +29,9 @@ impl Binding {
         let emitted = self.present_passthrough(credential, |name, value| {
             fields.push((
                 String::from_utf8(name.to_vec()).expect("a header name is text"),
-                busbar_contract::abi::sdk::cred::Cred::captured(zeroize::Zeroizing::new(
-                    value.to_vec(),
-                )),
+                busbar_contract::abi::sdk::cred::Cred::captured(
+                    busbar_contract::secure::SecureVec::from(value),
+                ),
             ));
         });
         assert_eq!(
