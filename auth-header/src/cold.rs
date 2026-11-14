@@ -1,0 +1,17 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Busbar Inc and contributors
+
+//! THE COLD SIBLING of the request-path modules (LINT-RULES LR-157): the refusal and diagnostic
+//! text they word only when a binding is refused or a credential cannot be presented, kept out of
+//! line and outside the request-path marker.
+
+use std::fmt;
+
+/// The text `args` spell, composed once. It is called only where a refusal or a diagnostic is
+/// worded (a binding refused, a credential that cannot be presented), never for a request that is
+/// served.
+#[cold]
+#[inline(never)]
+pub(crate) fn formatted(args: fmt::Arguments<'_>) -> String {
+    fmt::format(args)
+}

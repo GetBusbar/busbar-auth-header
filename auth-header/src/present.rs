@@ -289,25 +289,6 @@ impl StaticScheme {
             }
         }
     }
-
-    /// Present `credential` in `mode`: the header pairs to attach, or NONE when the credential
-    /// cannot be presented (a byte that is not a legal header value). At most one field is
-    /// presented, so the answer is allocated at its size.
-    pub fn present(&self, credential: &str, mode: Mode) -> Vec<Field> {
-        let mut field: Option<Field> = None;
-        self.present_with(credential, mode, |name, value| {
-            #[expect(
-                clippy::disallowed_methods,
-                reason = "config: the bound credential is copied once into its wiped owned field when the binding opens; the per-request path presents it by reference"
-            )]
-            let owned: Field = (
-                String::from_utf8_lossy(name).into_owned(),
-                Cred::captured(Zeroizing::new(value.to_vec())),
-            );
-            field = Some(owned);
-        });
-        field.map_or_else(Vec::new, |one| vec![one])
-    }
 }
 
 /// `s` with its leading and trailing optional whitespace (SP and HTAB, RFC 9110 §5.6.3) removed:

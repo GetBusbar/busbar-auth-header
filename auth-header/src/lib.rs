@@ -61,6 +61,10 @@ mod present;
     )
 )]
 mod style;
+// The cold sibling of the marked modules (LR-157): refusal and diagnostic text only.
+mod cold;
+// Binding-open work (once per binding, never per request), outside the marker.
+mod opening;
 
 use busbar_contract::abi::auth::{
     ranked, AuthPoints, AuthTail, StyleDecl, FACT_DEFAULT_INBOUND_STYLE, STYLE_CALLER_CREDENTIAL,
