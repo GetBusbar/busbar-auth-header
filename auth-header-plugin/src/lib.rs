@@ -10,7 +10,7 @@
 
 pub use busbar_auth_header::{door, MACRO_DOOR};
 
-/// The exported door: the macro's `#[no_mangle]` symbol is the one exemption.
+/// The exported door: the macro's `#[no_mangle]` symbol.
 // busbar:request-path
 #[cfg_attr(
     not(test),
@@ -26,10 +26,6 @@ pub use busbar_auth_header::{door, MACRO_DOOR};
         clippy::allow_attributes,
         clippy::allow_attributes_without_reason
     )
-)]
-#[expect(
-    unsafe_code,
-    reason = "boot: the export macro's #[unsafe(no_mangle)] symbol is the one reviewed unsafe exemption of this crate"
 )]
 mod exported {
     busbar_contract::export_door!(busbar_auth_header::door);
