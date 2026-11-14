@@ -173,17 +173,6 @@ fn line(parts: &[&str]) -> String {
     text
 }
 
-/// `parts` joined into one string of exactly their length: one allocation, which the reply's
-/// `Box<str>` then takes over without a shrinking copy (a `format!` reserves an estimate and the
-/// conversion reallocates down to the length).
-fn line(parts: &[&str]) -> String {
-    let mut text = String::with_capacity(parts.iter().map(|p| p.len()).sum());
-    for part in parts {
-        text.push_str(part);
-    }
-    text
-}
-
 /// Raise `note`'s diagnostic for `cause` ([`note_line`]) in this call's reply.
 fn raise(out: &mut FieldsWriter<'_>, note: &Note<&str>, cause: Cause) {
     let (id, severity, text) = note_line(note, cause);
@@ -349,7 +338,7 @@ impl OutboundPlugin for Header {
                                 busbar_contract::secure::append_str(&mut lossy, char::REPLACEMENT_CHARACTER.encode_utf8(&mut [0; 4]));
                             }
                         }
-                        if let Some(note) = b.passthrough_note_ref(&lossy) {
+                        if let Some(note) = b.passthrough_note(&lossy) {
                             raise(out, &note, Cause::NotUtf8);
                         }
                         return;
@@ -364,7 +353,7 @@ impl OutboundPlugin for Header {
                     });
 
                     if !presented {
-                        if let Some(note) = b.passthrough_note_ref(caller) {
+                        if let Some(note) = b.passthrough_note(caller) {
                             raise(out, &note, Cause::InvalidByte);
                         }
                     }
