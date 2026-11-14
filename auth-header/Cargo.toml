@@ -24,7 +24,8 @@ crate-type = ["rlib"]
 [dependencies]
 busbar-contract = { workspace = true }
 serde = { workspace = true }
-serde_json = { workspace = true }
+foldhash = { workspace = true }
+serde_json = { workspace = true, features = ["raw_value"] }
 # Each refusal is logged (its reason, never the credential) into the plugin's own log: the SDK
 # captures `tracing` per call.
 tracing = { workspace = true }
