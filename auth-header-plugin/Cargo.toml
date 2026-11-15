@@ -27,3 +27,6 @@ busbar-contract = { workspace = true }
 # shipped artifact.
 busbar-plugin-loader = { workspace = true , features = ["test-support"] }
 busbar-contract = { workspace = true, features = ["test-seal"] }
+# The plugin test facade (SDK-SAFE-TEST-HOST): load and drive the door from test code with no `unsafe`,
+# and R131's scan (`tests/abi_scan.rs`).
+busbar-plugin-test = { workspace = true }
