@@ -28,3 +28,6 @@ busbar-contract = { workspace = true }
 busbar-plugin-test = { workspace = true }
 # Only `test_caller_binding()` for `Host::new` (the facade itself does not turn on `test-seal`).
 busbar-contract = { workspace = true, features = ["test-seal"] }
+# UNPORTED tests (no SDK row yet: tests/conformance_unported.rs, tests/invalid_utf8_reason.rs) still use
+# busbar's real loader directly; R131 stays red on them until their rows land. Remove with them.
+busbar-plugin-loader = { workspace = true, features = ["test-support"] }
