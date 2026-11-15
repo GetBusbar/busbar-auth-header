@@ -228,7 +228,6 @@ version = "1.6.0"
 dependencies = [
  "busbar-auth-header",
  "busbar-contract",
- "busbar-plugin-loader",
  "busbar-plugin-test",
 ]
 
