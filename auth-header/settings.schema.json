@@ -1,39 +1,52 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "Header auth lifecycle settings",
-  "description": "A closed bag of keys shared by the outbound styles. Values and style-specific defaults are checked at open_outbound, not lifecycle validate; no style is selected by this document. Credentials are lent separately. An absent settings blob is equivalent to {}.",
+  "title": "Header auth outbound binding",
+  "description": "One instance is one outbound binding: a style, the credential's secret position and the style's settings. The credential is a secret reference core binds to {\"$secret\": n}; it is absent for a binding that only forwards the caller's credential. The settings are a closed bag of keys shared by the styles; values and style-specific defaults are checked when the instance opens, and no key is a credential.",
   "type": "object",
-  "default": {},
+  "required": ["style"],
   "properties": {
-    "header": {
-      "description": "Custom header name, checked when the selected style is bound. Lifecycle validation accepts any JSON value for this known key."
+    "style": {
+      "description": "The outbound style this instance presents.",
+      "enum": ["bearer", "api-key", "x-goog-api-key", "query-key"]
     },
-    "families": {
-      "description": "Credential-family presentations, checked at binding. Lifecycle validation accepts any JSON value for this known key."
-    },
-    "own": {
-      "description": "Own-credential presentation, checked at binding. Lifecycle validation accepts any JSON value for this known key."
-    },
-    "passthrough": {
-      "description": "Caller-credential presentation, checked at binding. Lifecycle validation accepts any JSON value for this known key."
-    },
-    "protocol": {
-      "description": "Protocol label, checked at binding. Lifecycle validation accepts any JSON value for this known key."
-    },
-    "param": {
-      "description": "Query parameter name, checked at binding. Lifecycle validation accepts any JSON value for this known key."
-    },
-    "token_url": {
-      "description": "Forwarded provider setting; ignored by this plugin, including its value."
-    },
-    "token_uri": {
-      "description": "Forwarded provider setting; ignored by this plugin, including its value."
-    },
-    "scope": {
-      "description": "Forwarded provider setting; ignored by this plugin, including its value."
-    },
-    "subject": {
-      "description": "Forwarded provider setting; ignored by this plugin, including its value."
+    "credential": {"type":"object","required":["$secret"],"properties":{"$secret":{"type":"integer","minimum":1,"maximum":65535}},"additionalProperties":false},
+    "settings": {
+      "description": "A closed bag of keys shared by the outbound styles.",
+      "type": "object",
+      "default": {},
+      "properties": {
+        "header": {
+          "description": "Custom header name, checked when the style is bound. Any JSON value passes this schema."
+        },
+        "families": {
+          "description": "Credential-family presentations, checked when the style is bound. Any JSON value passes this schema."
+        },
+        "own": {
+          "description": "Own-credential presentation, checked when the style is bound. Any JSON value passes this schema."
+        },
+        "passthrough": {
+          "description": "Caller-credential presentation, checked when the style is bound. Any JSON value passes this schema."
+        },
+        "protocol": {
+          "description": "Protocol label, checked when the style is bound. Any JSON value passes this schema."
+        },
+        "param": {
+          "description": "Query parameter name, checked when the style is bound. Any JSON value passes this schema."
+        },
+        "token_url": {
+          "description": "Forwarded provider setting; ignored by this plugin, including its value."
+        },
+        "token_uri": {
+          "description": "Forwarded provider setting; ignored by this plugin, including its value."
+        },
+        "scope": {
+          "description": "Forwarded provider setting; ignored by this plugin, including its value."
+        },
+        "subject": {
+          "description": "Forwarded provider setting; ignored by this plugin, including its value."
+        }
+      },
+      "additionalProperties": false
     }
   },
   "additionalProperties": false

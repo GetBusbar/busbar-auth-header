@@ -2,22 +2,13 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! THE HEADER PRESENTATION: `bearer`, `api-key`, `x-goog-api-key`, and a dialect's credential-family
-//! table. The legality rule itself,
-//! [`is_legal_header_value`](busbar_contract::header::is_legal_header_value), lives in
-//! `busbar-contract`, a shared pure helper.
+//! table. The legality rules are this module's own ([`is_legal_header_value`], [`is_header_name_token`]).
 
 use std::fmt;
 
-use busbar_contract::abi::sdk::cred::Cred;
-use busbar_contract::header::is_legal_header_value;
-use busbar_contract::secure::SecureVec;
 use foldhash::HashMapExt;
 use serde::de::{self, Deserializer, MapAccess, Visitor};
 use serde::Deserialize;
-
-/// One presented field: its name and its value, the value (credential material) wiped on drop
-/// (BUSBAR-1.6.0.md THE DESIGN §6: "auth material is zeroised").
-pub type Field = (String, Cred);
 
 /// How one static credential is presented (the contract's `CredentialHeader`, as settings data):
 /// `authorization: Bearer <credential>` (`header` absent), or the credential in `header`.
@@ -121,7 +112,7 @@ impl<'de> Visitor<'de> for FamilyVisitor {
 }
 
 /// The mode a credential is presented in: the binding's own, or a forwarded caller credential
-/// ([`busbar_contract::abi::auth::STYLE_CALLER_CREDENTIAL`]).
+/// (the caller's credential, lent as `O_CALLER_CRED`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
     /// The credential the binding was opened with.
@@ -252,14 +243,13 @@ impl StaticScheme {
         }
     }
 
-    /// Present `credential` in `mode` BY REFERENCE: `emit(name, value)` once, with the bytes
-    /// [`Self::present`] would own, or never when the credential cannot be presented. Answers
-    /// whether it emitted.
+    /// Present `credential` in `mode` BY REFERENCE: `emit(name, value)` once, or never when the
+    /// credential cannot be presented. Answers whether it emitted.
     pub fn present_with(
         &self,
         credential: &str,
         mode: Mode,
-        emit: impl FnOnce(&[u8], &[u8]),
+        emit: impl FnOnce(&str, &[u8]),
     ) -> bool {
         if trim_ows(credential).is_empty() {
             return false;
@@ -277,14 +267,14 @@ impl StaticScheme {
                 if key.is_empty() || !is_legal_header_value(key) {
                     return false;
                 }
-                emit(header.as_bytes(), key.as_bytes());
+                emit(header.as_str(), key.as_bytes());
                 true
             }
             Presentation { header: None, .. } => {
                 if !is_legal_header_value(credential) {
                     return false;
                 }
-                with_bearer(credential, |value| emit(BEARER_HEADER.as_bytes(), value));
+                with_bearer(credential, |value| emit(BEARER_HEADER, value));
                 true
             }
         }
@@ -305,10 +295,10 @@ pub const STACK_VALUE: usize = 512;
 /// The header a bearer presents in.
 pub(crate) const BEARER_HEADER: &str = "authorization";
 
-/// The bearer scheme's prefix, as `busbar_contract::header::token_value` writes it.
+/// The bearer scheme's prefix (`Authorization: Bearer <key>`).
 const BEARER_PREFIX: &[u8] = b"Bearer ";
 
-/// Run `f` over `Bearer <key>` (the bytes `token_value` builds), staged on the stack when it
+/// Run `f` over `Bearer <key>`, staged on the stack when it
 /// fits [`STACK_VALUE`], else in a heap buffer; either is wiped when it drops. Only the staged
 /// prefix of the stack buffer ever holds credential bytes, so only that prefix is wiped: a whole
 /// [`STACK_VALUE`] volatile wipe per request would cost more than the presentation itself.
@@ -321,11 +311,54 @@ fn with_bearer(key: &str, f: impl FnOnce(&[u8])) {
         staged.0[BEARER_PREFIX.len()..].copy_from_slice(key.as_bytes());
         f(staged.0);
     } else {
-        let mut value = SecureVec::zeroed(len);
-        value[..BEARER_PREFIX.len()].copy_from_slice(BEARER_PREFIX);
-        value[BEARER_PREFIX.len()..].copy_from_slice(key.as_bytes());
-        f(&value);
+        let mut value = WipedVec(vec![0_u8; len]);
+        value.0[..BEARER_PREFIX.len()].copy_from_slice(BEARER_PREFIX);
+        value.0[BEARER_PREFIX.len()..].copy_from_slice(key.as_bytes());
+        f(&value.0);
     }
+}
+
+/// An owned buffer, wiped when it drops: a bearer longer than [`STACK_VALUE`], and a lossy copy of a
+/// caller credential. Built at its final size and never grown, so no stale copy is left behind.
+pub(crate) struct WipedVec(pub(crate) Vec<u8>);
+
+impl Drop for WipedVec {
+    fn drop(&mut self) {
+        self.0.fill(0);
+        std::hint::black_box(&*self.0);
+    }
+}
+
+/// Whether `s` is a legal header value: byte for byte the rule `HeaderValue::from_str` applies
+/// (visible ASCII, obs-text and HTAB; no control byte and no DEL).
+pub(crate) fn is_legal_header_value(s: &str) -> bool {
+    s.bytes().all(|b| (b >= 0x20 && b != 0x7F) || b == b'\t')
+}
+
+/// Whether `name` is an RFC 9110 `token` (one or more `tchar`): the only shape a header field name
+/// (or a query parameter name this plugin presents) may take.
+pub(crate) fn is_header_name_token(name: &[u8]) -> bool {
+    !name.is_empty()
+        && name.iter().all(|b| {
+            b.is_ascii_alphanumeric()
+                || matches!(
+                    b,
+                    b'!' | b'#'
+                        | b'$'
+                        | b'%'
+                        | b'&'
+                        | b'\''
+                        | b'*'
+                        | b'+'
+                        | b'-'
+                        | b'.'
+                        | b'^'
+                        | b'_'
+                        | b'`'
+                        | b'|'
+                        | b'~'
+                )
+        })
 }
 
 /// A staged stack slice, wiped when it drops (also on unwind out of the caller's closure).
@@ -333,8 +366,7 @@ struct Wiped<'a>(&'a mut [u8]);
 
 impl Drop for Wiped<'_> {
     fn drop(&mut self) {
-        // A plain fill, kept by black_box (as busbar_contract::secure's hot wipes are): only the
-        // staged prefix ever held credential bytes.
+        // A plain fill, kept by black_box: only the staged prefix ever held credential bytes.
         self.0.fill(0);
         std::hint::black_box(&*self.0);
     }

@@ -12,22 +12,17 @@ description = "First-party signed kind:auth plugin cdylib: the header auth modul
 workspace = true
 
 [lib]
-# cdylib: the DROPPED-IN door (a signed tarball in `plugins/`), exporting `busbar_plugin_door`.
-# rlib: what `cargo test` links, and what makes `cargo test` emit the cdylib the conformance test
-# loads (a cdylib-only package builds a trivial test harness and never produces the library).
+# cdylib: the DROPPED-IN image (a signed tarball in `plugins/`), exporting `busbar_plugin`.
+# rlib: what `cargo test` links.
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+# THE LOGIC, same repo: its `PLUGIN` is the header this image exports.
 busbar-auth-header = { path = "../auth-header" }
-busbar-contract = { workspace = true }
+# `export!` is busbar-ffi's, re-exported by the SDK: the cdylib's only busbar edge besides the logic crate.
+busbar-plugin-abi = { workspace = true }
 
 [dev-dependencies]
-# The plugin test facade (SDK-SAFE-TEST-HOST): the conformance tests load and drive the linked door and
-# the built cdylib through it with no `unsafe` (`tests/conformance.rs`), and R131's scan
-# (`tests/abi_scan.rs`) holds the whole repository to that. Dev-only, never in the shipped artifact.
+# The one busbar dev-dependency (rule 1b): the safe test host, FakeNeeds and the auth suite, and
+# R131's scan (`tests/abi_scan.rs`).
 busbar-plugin-test = { workspace = true }
-# Only `test_caller_binding()` for `Host::new` (the facade itself does not turn on `test-seal`).
-busbar-contract = { workspace = true, features = ["test-seal"] }
-# UNPORTED tests (no SDK row yet: tests/conformance_unported.rs, tests/invalid_utf8_reason.rs) still use
-# busbar's real loader directly; R131 stays red on them until their rows land. Remove with them.
-busbar-plugin-loader = { workspace = true, features = ["test-support"] }

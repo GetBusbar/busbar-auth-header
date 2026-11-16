@@ -1,0 +1,32 @@
+[
+  {
+    "code": "BUSBAR-busbar-auth-header-4030",
+    "number": 4030,
+    "plugin": "busbar-auth-header",
+    "slug": "credential-invalid-bytes",
+    "title": "Auth credential contains invalid header bytes (credential header omitted)",
+    "summary": "A credential under a binding configured with a credential-family table contains bytes invalid in an HTTP header value (for example a trailing newline), so the plugin omits the credential header. This also applies when no family prefix matches. It is logged on each request that would have carried the header, naming the protocol and the header.",
+    "action": "Fix the credential's configured value (strip the control character, often a trailing newline from a file or env source). Requests omit the credential until it is fixed and may be refused by the upstream.",
+    "since": "1.6.0"
+  },
+  {
+    "code": "BUSBAR-busbar-auth-header-4032",
+    "number": 4032,
+    "plugin": "busbar-auth-header",
+    "slug": "egress-credential-invalid-bytes",
+    "title": "Egress credential contains invalid bytes (header or query parameter omitted)",
+    "summary": "A credential presented as a static header (api-key, x-goog-api-key) or as a query parameter (query-key) contains bytes invalid there (for example a trailing newline), so the plugin omits it. It is logged on each request that would have carried it, naming the header (header=) or the parameter (param=). Before 1.6.0 core's retired BUSBAR-4013 carried this warning.",
+    "action": "Fix the credential's configured value (strip the control character, often a trailing newline from a file or env source). Requests omit the credential until it is fixed and the upstream will reject them with 401.",
+    "since": "1.6.0"
+  },
+  {
+    "code": "BUSBAR-busbar-auth-header-4033",
+    "number": 4033,
+    "plugin": "busbar-auth-header",
+    "slug": "bearer-invalid-header-bytes",
+    "title": "Authorization credential contains invalid header bytes (authorization header omitted)",
+    "summary": "A bearer credential contains bytes invalid in an HTTP header value (for example a trailing newline), so the plugin omits the authorization header. It is logged on each request that would have carried it, naming the protocol. Before 1.6.0 core's retired BUSBAR-7087 carried this warning.",
+    "action": "Fix the credential's configured value (strip the control character, often a trailing newline from a file or env source). Requests omit the credential until it is fixed and the upstream will reject them with 401.",
+    "since": "1.6.0"
+  }
+]

@@ -5,8 +5,8 @@
 #
 # One repo per plugin, every repo a twin: this workspace is exactly two crates, the logic (the rlib a
 # busbar build links) and the thin cdylib that packages it as a droppable `kind: auth` plugin
-# (crate `busbar-auth-header-plugin`). Its runtime busbar dependency is busbar-contract; busbar-plugin-test
-# is dev-only for ordinary linked and dropped-in tests. All Git dependencies on
+# (crate `busbar-auth-header-plugin`). Its only runtime busbar dependency is busbar-plugin-abi (IF 15 rule 1a); busbar-plugin-test
+# is its one dev-only busbar dependency (rule 1b). All Git dependencies on
 # GetBusbar/busbar at the pin in `.busbar-ref`; no sibling-checkout path dependency ships in any manifest.
 #
 # THIRD-PARTY VERSIONS ARE THE FLEET'S, NOT THIS REPO'S. The table below is busbar's own root
@@ -58,9 +58,8 @@ large_futures = "deny"
 
 [workspace.dependencies]
 foldhash = "0.2"
-busbar-contract = { git = "https://github.com/GetBusbar/busbar", rev = "dee8d92de9979c35756184bf5b430ebf5d9c3c16" }
-busbar-plugin-loader = { git = "https://github.com/GetBusbar/busbar", rev = "dee8d92de9979c35756184bf5b430ebf5d9c3c16" }
-busbar-plugin-test = { git = "https://github.com/GetBusbar/busbar", rev = "dee8d92de9979c35756184bf5b430ebf5d9c3c16" }
+busbar-plugin-abi = { git = "https://github.com/GetBusbar/busbar", rev = "ee8a8c1ff5feca09d82ad6fe8811db22b8c92a04" }
+busbar-plugin-test = { git = "https://github.com/GetBusbar/busbar", rev = "ee8a8c1ff5feca09d82ad6fe8811db22b8c92a04" }
 # busbar's root [workspace.dependencies], third-party rows, at 767e236d8b98e04805366b11dac31446d7723dba
 arc-swap = "1"
 async-trait = "0.1"

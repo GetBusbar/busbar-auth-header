@@ -12,26 +12,21 @@ description = "The header-presentation auth styles (bearer, api-key, x-goog-api-
 workspace = true
 
 [lib]
-# rlib only: the LINKED door (`busbar_auth_header::door`, the `DoorFn` a compiled-in row holds) and the
-# tests. The DROPPED door is the sibling `busbar-auth-header-plugin` cdylib, the same door behind the
-# one exported symbol.
+# rlib only: the logic and its `PLUGIN` header. A build that LINKS this crate registers `PLUGIN` as its
+# `header` row (no symbol is exported from here); the dropped-in cdylib is the sibling
+# `busbar-auth-header-plugin`, which exports the same header as `busbar_plugin`.
 crate-type = ["rlib"]
 
-# DEPENDENCY POLICY. A plugin's closure is `busbar-contract` plus the third-party crates it needs to
-# do its job (owner ruling 2026-09-28, PLUGIN LIBRARIES): JSON settings parsing, logging and wiped
-# credential storage. No kernel crate, no plane, no sibling auth-kind plugin.
-# Every version is the workspace table's (busbar's at the pin).
 [dependencies]
-busbar-contract = { workspace = true }
+# The one busbar crate this plugin names (IF 15 rule 1a), pinned to the rev in the repo's `.busbar-ref`.
+busbar-plugin-abi = { workspace = true }
+# The instance config is `{style, credential, settings}` (IF 12.18): serde reads it, sonic-rs is the
+# sanctioned parser and keeps the settings value for the style's own judgement.
 serde = { workspace = true }
+sonic-rs = { workspace = true }
 foldhash = { workspace = true }
-serde_json = { workspace = true, features = ["raw_value"] }
-# Each refusal is logged (its reason, never the credential) into the plugin's own log: the SDK
-# captures `tracing` per call.
-tracing = { workspace = true }
 
 [dev-dependencies]
+# Dev-only: the schema test validates the embedded schema against representative documents.
 jsonschema = { workspace = true }
-# The sealed signing fixture helpers are enabled only in tests.
-busbar-contract = { workspace = true, features = ["test-seal"] }
-tracing-subscriber = { workspace = true, features = ["fmt"] }
+serde_json = { workspace = true }
