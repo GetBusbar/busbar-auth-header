@@ -7,6 +7,8 @@
 
 use std::fmt;
 
+use busbar_plugin_abi::host::{level, Host, HostExt};
+
 /// The text `args` spell, composed once. It is called only where a refusal or a diagnostic is
 /// worded (a binding refused, a credential that cannot be presented), never for a request that is
 /// served.
@@ -24,16 +26,10 @@ pub(crate) fn joined(parts: &[&str]) -> String {
     parts.concat()
 }
 
-/// Raise one diagnostic line in this call's reply. Called only when a credential cannot be
-/// presented, never for a request that is served (decision 8 keeps diagnostics off the request
-/// path proper).
+/// Raise one diagnostic line (WARN, with its declared error number) in this call's log. Called only
+/// when a credential cannot be presented, never for a request that is served.
 #[cold]
 #[inline(never)]
-pub(crate) fn diag(
-    out: &mut busbar_contract::abi::sdk::auth_outbound::FieldsWriter<'_>,
-    id: u32,
-    severity: u8,
-    text: String,
-) {
-    out.diag(id, severity, text);
+pub(crate) fn diag(h: &Host, number: u16, text: &str) {
+    h.log_error(level::WARN, number, text);
 }

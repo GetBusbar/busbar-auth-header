@@ -1,55 +1,69 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The signed schema and the real lifecycle validator agree on representative settings.
+//! The embedded schema and the real config judgement agree on representative instance configs.
 
 use super::*;
 use serde_json::{json, Value};
 
 fn check(cases: &[(Value, bool)]) {
-    let schema: Value = serde_json::from_slice(SETTINGS_SCHEMA).expect("schema JSON");
+    let schema: Value = serde_json::from_str(SETTINGS_SCHEMA).expect("schema JSON");
     let validator = jsonschema::validator_for(&schema).expect("valid settings schema");
-    assert_eq!(STATEMENT.settings_schema.ptr, SETTINGS_SCHEMA.as_ptr());
-    assert_eq!(STATEMENT.settings_schema.len, SETTINGS_SCHEMA.len());
-    assert_eq!(
-        STATEMENT.settings_schema.fmt,
-        busbar_contract::abi::mechanism::call::BLOB_JSON
-    );
-    for (settings, accepted) in cases {
-        let bytes = serde_json::to_vec(settings).expect("settings JSON");
+    for (config, accepted) in cases {
+        let bytes = serde_json::to_vec(config).expect("config JSON");
+        assert_eq!(validator.is_valid(config), *accepted, "schema: {config}");
         assert_eq!(
-            validator.is_valid(settings),
+            instance::Header::from_config(&bytes).is_ok(),
             *accepted,
-            "schema: {settings}"
+            "judgement: {config}"
         );
-        assert_eq!(<instance::Header as busbar_contract::abi::sdk::auth_outbound::OutboundPlugin>::validate(&bytes).is_ok(), *accepted, "lifecycle: {settings}");
     }
 }
 
 #[test]
-fn settings_schema_matches_key_only_lifecycle() {
+fn the_schema_matches_the_config_judgement() {
     check(&[
-        (json!({}), true),
+        (json!({"style": "bearer"}), true),
         (
-            json!({"header":"x-api-key","families":[],"protocol":"http"}),
-            true,
-        ),
-        // Lifecycle admits these values; the selected outbound binding validates them later.
-        (
-            json!({"header":42,"families":false,"own":null,"passthrough":[]}),
+            json!({"style": "bearer", "credential": {"$secret": 1}}),
             true,
         ),
         (
-            json!({"param":{},"token_url":false,"token_uri":[],"scope":4,"subject":null}),
+            json!({"style": "api-key", "credential": {"$secret": 2}, "settings": {"header": "x-api-key"}}),
             true,
         ),
-        (json!({"unknown":null}), false),
-        (json!({"credential":"secret"}), false),
+        (json!({"style": "x-goog-api-key", "settings": {}}), true),
+        (
+            json!({"style": "query-key", "credential": {"$secret": 3}, "settings": {"param": "key"}}),
+            true,
+        ),
+        (
+            json!({"style": "bearer", "settings": {"families": [], "protocol": "http"}}),
+            true,
+        ),
+        (
+            json!({"style": "bearer", "settings": {"token_url": false, "scope": 4, "subject": null}}),
+            true,
+        ),
+        // Refused: no style, an unknown style, an unknown key at either level, a literal credential,
+        // a settings key no style reads, and a config that is not an object.
+        (json!({}), false),
+        (json!({"style": "sigv4"}), false),
+        (json!({"style": "bearer", "extra": 1}), false),
+        (json!({"style": "bearer", "credential": "sk-live"}), false),
+        (
+            json!({"style": "bearer", "settings": {"unknown": null}}),
+            false,
+        ),
         (json!([]), false),
         (Value::Null, false),
     ]);
-    let schema: Value = serde_json::from_slice(SETTINGS_SCHEMA).unwrap();
-    for key in schema["properties"].as_object().unwrap().keys() {
+    let schema: Value = serde_json::from_str(SETTINGS_SCHEMA).unwrap();
+    for key in schema["properties"]["settings"]["properties"]
+        .as_object()
+        .unwrap()
+        .keys()
+    {
         assert!(style::known_key(key), "schema invented {key}");
     }
 }

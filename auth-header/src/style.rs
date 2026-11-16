@@ -1,22 +1,20 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! THE STYLES AND THEIR BINDINGS: `open_outbound` binds one style to its credential and settings
-//! ([`open_binding`]); the per-request call presents through the binding ([`Binding`]) in either
-//! credential mode — the operator's own, or the caller's verified credential
-//! ([`Binding::present_passthrough`], [`busbar_contract::abi::auth::STYLE_CALLER_CREDENTIAL`]).
+//! THE STYLES AND THEIR BINDINGS: an instance binds one style to its settings ([`open_binding`]); the
+//! per-request `outbound` call presents through the binding ([`Binding`]) in either credential mode: the
+//! operator's own credential ([`Binding::present_own`], read through custody on each call), or the
+//! caller's verified credential ([`Binding::present_passthrough`]).
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fmt;
 
-use busbar_contract::abi::sdk::auth_kit::json_error;
 use serde::de::{self, DeserializeOwned, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde::Deserialize;
-use serde_json::value::RawValue;
 
 use crate::present::{
-    trim_ows, Family, Field, Mode, Pick, Presentation, StaticScheme, BEARER_HEADER,
+    is_header_name_token, Family, Mode, Pick, Presentation, StaticScheme, BEARER_HEADER,
 };
 
 /// `authorization: Bearer <credential>`.
@@ -47,7 +45,7 @@ pub(crate) use crate::cold::formatted;
 /// What a settings document holds: its keys (sorted, a repeated key keeping its last value), each
 /// value left as the JSON text it was written as, read into its type only when a style asks for it.
 #[derive(Debug, Default)]
-pub(crate) struct Settings(BTreeMap<String, Box<RawValue>>);
+pub(crate) struct Settings(BTreeMap<String, String>);
 
 impl Settings {
     /// The keys, in order.
@@ -55,9 +53,9 @@ impl Settings {
         self.0.keys()
     }
 
-    /// The raw JSON text of `key`'s value.
-    fn get(&self, key: &str) -> Option<&RawValue> {
-        self.0.get(key).map(|raw| &**raw)
+    /// The JSON text of `key`'s value.
+    fn get(&self, key: &str) -> Option<&str> {
+        self.0.get(key).map(String::as_str)
     }
 }
 
@@ -114,8 +112,9 @@ impl<'de> Visitor<'de> for DocumentVisitor {
 
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Document, A::Error> {
         let mut keys = BTreeMap::new();
-        while let Some((key, raw)) = map.next_entry::<String, Box<RawValue>>()? {
-            keys.insert(key, raw);
+        while let Some((key, value)) = map.next_entry::<String, sonic_rs::Value>()? {
+            let text = sonic_rs::to_string(&value).map_err(de::Error::custom)?;
+            keys.insert(key, text);
         }
         Ok(Document::Object(Settings(keys)))
     }
@@ -127,7 +126,7 @@ pub(crate) fn parse_object(bytes: &[u8]) -> Option<Settings> {
     if bytes.is_empty() {
         return Some(Settings::default());
     }
-    match serde_json::from_slice::<Document>(bytes) {
+    match sonic_rs::from_slice::<Document>(bytes) {
         Ok(Document::Object(m)) => Some(m),
         Ok(Document::Other) | Err(_) => None,
     }
@@ -153,10 +152,9 @@ pub(crate) fn known_key(key: &str) -> bool {
 /// One finding that refuses a binding.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Refusal {
-    /// The credential is invalid: the kernel wraps it in `<style> credential (from <src>) is
-    /// invalid:`.
+    /// The operator's own credential, read through custody on a call, is invalid.
     Credential(Cow<'static, str>),
-    /// The settings are: the kernel prefixes `provider '<p>' `.
+    /// The settings are invalid (config refused, R_CONFIG).
     Settings(Cow<'static, str>),
 }
 
@@ -170,7 +168,7 @@ impl fmt::Display for Refusal {
 }
 
 impl Refusal {
-    /// The line `open_outbound` answers.
+    /// The line the refusal answers.
     pub fn line(&self) -> String {
         formatted(format_args!("{self}"))
     }
@@ -186,17 +184,17 @@ pub(crate) fn settings_refusal(args: fmt::Arguments<'_>) -> Refusal {
 /// (`String`) where one is kept.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Note<S = String> {
-    /// A static header omitted for invalid bytes (`diag::APIKEY_INVALID_BYTES`, `BUSBAR-4013`),
+    /// A static header omitted for invalid bytes (`diag::APIKEY_INVALID_BYTES`),
     /// naming the header.
     Header(S),
-    /// A bearer omitted for invalid bytes (`diag::AUTH_INVALID_HEADER_BYTES`, `BUSBAR-7087`),
+    /// A bearer omitted for invalid bytes (`diag::AUTH_INVALID_HEADER_BYTES`),
     /// naming the protocol.
     Bearer(S),
     /// A credential-family table's credential omitted for invalid bytes, naming the protocol, then
     /// the header.
     Family(S, S),
     /// A query-parameter credential ([`QUERY_KEY`]) omitted for invalid bytes, naming the
-    /// parameter. It raises the same diagnostic id as [`Note::Header`] (`BUSBAR-4013`, whose text
+    /// parameter. It raises the same error number as [`Note::Header`] (whose text
     /// is about an omitted api-key credential); the line says `param=` where that one says
     /// `header=`.
     Query(S),
@@ -214,15 +212,10 @@ impl<S: AsRef<str>> Note<S> {
     }
 }
 
-/// One open binding: the scheme, the fields its own credential presents (built once), and the
-/// protocol its notes name.
+/// One bound style: the scheme and the protocol its notes name. It holds no credential: the own
+/// credential is read through custody on every call, the caller's is lent with the call.
 pub struct Binding {
     scheme: StaticScheme,
-    own: Vec<Field>,
-    /// The presentation the operator's own credential selected when it would have been carried but
-    /// cannot be (none when it presents, or when there is no credential): the note it raises on
-    /// each request is read from the scheme and the protocol, not kept.
-    own_pick: Option<Pick>,
     query: bool,
     protocol: String,
 }
@@ -230,7 +223,6 @@ pub struct Binding {
 impl fmt::Debug for Binding {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Binding")
-            .field("own", &self.own.len())
             .field("query", &self.query)
             .field("protocol", &self.protocol)
             .finish_non_exhaustive()
@@ -243,20 +235,25 @@ impl Binding {
         self.query
     }
 
-    /// The fields the binding's own credential presents (empty: no header) — [`Mode::Own`].
-    pub fn own(&self) -> &[Field] {
-        &self.own
+    /// Present the operator's own `credential` by reference — [`Mode::Own`], the per-request path:
+    /// `emit(name, value)` once, or never (a blank credential, or one that cannot be presented).
+    /// Answers whether it emitted.
+    pub fn present_own(&self, credential: &str, emit: impl FnOnce(&str, &[u8])) -> bool {
+        self.scheme.present_with(credential, Mode::Own, emit)
     }
 
-    /// The note the binding's own credential raises on EACH request it presents nothing for.
-    pub fn own_note(&self) -> Option<Note<&str>> {
-        self.own_pick.map(|pick| self.note(pick, Mode::Own))
+    /// The note the own `credential` raises on EACH request it presents nothing for: none for a blank
+    /// credential (keyless is not a fault) or one that presents.
+    pub fn own_note(&self, credential: &str) -> Option<Note<&str>> {
+        (!self.scheme.empty_after_trim(credential, Mode::Own)
+            && !self.scheme.present_with(credential, Mode::Own, |_, _| {}))
+        .then(|| self.note(self.scheme.pick(credential), Mode::Own))
     }
 
     /// Present a caller's `credential` by reference — [`Mode::Passthrough`], the per-request path:
     /// `emit(name, value)` once, or never (no credential, or one that cannot be presented).
     /// Answers whether it emitted.
-    pub fn present_passthrough(&self, credential: &str, emit: impl FnOnce(&[u8], &[u8])) -> bool {
+    pub fn present_passthrough(&self, credential: &str, emit: impl FnOnce(&str, &[u8])) -> bool {
         !credential.is_empty()
             && self
                 .scheme
@@ -292,38 +289,47 @@ fn object(settings: Option<&[u8]>) -> Result<Settings, Refusal> {
     let Some(bytes) = settings.filter(|b| !b.is_empty()) else {
         return Ok(Settings::default());
     };
-    match serde_json::from_slice::<Document>(bytes) {
+    match sonic_rs::from_slice::<Document>(bytes) {
         Ok(Document::Object(m)) => Ok(m),
         Ok(Document::Other) => Err(Refusal::Settings(Cow::Borrowed(
             "outbound auth settings must be a JSON object",
         ))),
-        Err(e) => Err(Refusal::Settings(Cow::Owned(json_error(
-            "outbound auth settings are not JSON",
-        )(e)))),
+        Err(_) => Err(Refusal::Settings(Cow::Borrowed(
+            "outbound auth settings are not JSON: it is not well-formed JSON (the decoder's text is withheld)",
+        ))),
     }
 }
 
-/// `e` as a value-level decode reports it: serde's words with no document position (a setting's
-/// value is read from its own text, but the finding it raises names no line or column).
-fn positionless(e: &serde_json::Error) -> serde_json::Error {
+/// The words a value-level decode failure may show: serde's own for a missing or unknown field (they
+/// name a key, never a value), else the class only. The decoder's text can quote a value, so it is
+/// withheld, and no document position is named.
+#[cold]
+pub(crate) fn data_words(e: &sonic_rs::Error) -> String {
     let text = formatted(format_args!("{e}"));
-    let words = match text.rfind(" at line ") {
-        Some(cut) => &text[..cut],
-        None => text.as_str(),
-    };
-    <serde_json::Error as de::Error>::custom(words)
+    let cut = text
+        .find(" at line ")
+        .or_else(|| text.find(" at position "))
+        .unwrap_or(text.len());
+    let words = &text[..cut];
+    if words.starts_with("missing field `") || words.starts_with("unknown field `") {
+        words.to_string()
+    } else {
+        "a field is missing or has the wrong type (the decoder's text is withheld)".to_string()
+    }
 }
 
 fn field<T: DeserializeOwned>(m: &Settings, key: &str) -> Result<Option<T>, Refusal> {
     let Some(raw) = m.get(key) else {
         return Ok(None);
     };
-    if raw.get() == "null" {
+    if raw == "null" {
         return Ok(None);
     }
-    serde_json::from_str::<T>(raw.get()).map(Some).map_err(|e| {
-        let why = json_error("is invalid")(positionless(&e));
-        settings_refusal(format_args!("outbound auth setting `{key}` {why}"))
+    sonic_rs::from_str::<T>(raw).map(Some).map_err(|e| {
+        let why = data_words(&e);
+        settings_refusal(format_args!(
+            "outbound auth setting `{key}` is invalid: {why}"
+        ))
     })
 }
 
@@ -345,9 +351,7 @@ fn blank(setting: fmt::Arguments<'_>) -> Refusal {
 /// Whether `name` is a query parameter name this plugin will present: non-empty, an RFC 9110 token
 /// and free of `&` and `#` (the host percent-encodes the name and the value it appends).
 fn is_param_name(name: &str) -> bool {
-    !name.is_empty()
-        && busbar_contract::header::is_header_name_token(name.as_bytes())
-        && !name.contains(['&', '#'])
+    !name.is_empty() && is_header_name_token(name.as_bytes()) && !name.contains(['&', '#'])
 }
 
 /// The raw-header presentation of a style whose header the settings may name (`header`, else
@@ -430,7 +434,7 @@ fn header_name(setting: fmt::Arguments<'_>, p: &mut Presentation) -> Result<(), 
     let Some(name) = p.header.as_mut() else {
         return Ok(());
     };
-    if !busbar_contract::header::is_header_name_token(name.as_bytes()) {
+    if !is_header_name_token(name.as_bytes()) {
         return Err(settings_refusal(format_args!(
             "outbound auth setting `{setting}` is not a header name (an RFC 9110 token)"
         )));
@@ -467,19 +471,14 @@ fn raw_trim(setting: fmt::Arguments<'_>, p: &Presentation) -> Result<(), Refusal
     Ok(())
 }
 
-/// Bind `style` to `credential` under `settings` — `open_outbound`'s body. Never touches the
-/// network.
+/// Bind `style` under `settings`. Never touches the network and never sees a credential.
 ///
 /// # Errors
 ///
 /// The findings that refuse the binding, in 1.5.5's check order: settings that are not a JSON
-/// object, else every key a served style does not read, else the first other finding (the
-/// credential's encoding, then the style and the settings' values).
-pub fn open_binding(
-    style: &str,
-    credential: Option<&[u8]>,
-    settings: Option<&[u8]>,
-) -> Result<Binding, Vec<Refusal>> {
+/// object, else every key a served style does not read, else the first other finding (the style, then
+/// the settings' values).
+pub fn open_binding(style: &str, settings: Option<&[u8]>) -> Result<Binding, Vec<Refusal>> {
     let m = object(settings).map_err(|r| vec![r])?;
     if let Some(keys) = style_keys(style) {
         let unknown = crate::opening::unknown_keys(&m, keys);
@@ -487,15 +486,6 @@ pub fn open_binding(
             return Err(unknown);
         }
     }
-    let credential_text = match credential.map(std::str::from_utf8) {
-        None => None,
-        Some(Ok(s)) => Some(s),
-        Some(Err(_)) => {
-            return Err(vec![Refusal::Credential(Cow::Borrowed(
-                "the credential is not UTF-8",
-            ))])
-        }
-    };
     let scheme = static_scheme(style, &m).map_err(|r| vec![r])?;
     let protocol = text(&m, "protocol")
         .map_err(|r| vec![r])?
@@ -506,18 +496,8 @@ pub fn open_binding(
         ))]);
     }
 
-    let credential_text = credential_text.unwrap_or("");
-    let own = if trim_ows(credential_text).is_empty() {
-        Vec::new()
-    } else {
-        scheme.present(credential_text, Mode::Own)
-    };
-    let own_pick = (!scheme.empty_after_trim(credential_text, Mode::Own) && own.is_empty())
-        .then(|| scheme.pick(credential_text));
     Ok(Binding {
         scheme,
-        own,
-        own_pick,
         query: style == QUERY_KEY,
         protocol,
     })

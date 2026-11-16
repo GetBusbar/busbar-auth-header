@@ -6,8 +6,8 @@
 
 use super::*;
 
-use crate::test_support::Plain;
-use busbar_contract::header::is_legal_header_value;
+use crate::present::is_legal_header_value;
+use crate::test_support::{Plain, PresentExt};
 
 /// Keys, and whether the wire admits them (the `HeaderValue::from_str` rule).
 const KEY_VECTORS: &[(&str, bool)] = &[
@@ -192,7 +192,7 @@ fn the_first_matching_family_row_wins() {
 /// The family table reads as settings data, exactly the shape the kernel resolves at seal.
 #[test]
 fn a_family_table_reads_from_settings_json() {
-    let families: Vec<Family> = serde_json::from_str(
+    let families: Vec<Family> = sonic_rs::from_str(
         r#"[{"prefix":"sk-ant-api","header":"x-api-key","trim_start":true},{"prefix":"sk-ant-oat"}]"#,
     )
     .expect("the family table parses");

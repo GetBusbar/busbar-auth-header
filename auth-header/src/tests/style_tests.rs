@@ -7,7 +7,7 @@
 
 use super::*;
 
-use crate::test_support::Plain;
+use crate::test_support::{Bound, Plain};
 
 /// A kept copy of a borrowed note, to compare and to hold past the binding it names.
 impl Note<&str> {
@@ -21,57 +21,34 @@ impl Note<&str> {
     }
 }
 
-impl Binding {
-    /// The fields a caller's credential presents — [`Mode::Passthrough`]: what the production
-    /// [`Self::present_passthrough`] emits by reference, copied into owned fields.
-    pub(crate) fn passthrough(&self, credential: &str) -> Vec<Field> {
-        let mut fields = Vec::new();
-        let emitted = self.present_passthrough(credential, |name, value| {
-            fields.push((
-                String::from_utf8(name.to_vec()).expect("a header name is text"),
-                busbar_contract::abi::sdk::cred::Cred::captured(
-                    busbar_contract::secure::SecureVec::from(value),
-                ),
-            ));
-        });
-        assert_eq!(
-            emitted,
-            !fields.is_empty(),
-            "the answer matches what was emitted"
-        );
-        fields
-    }
-}
-
 fn open(
     style: &str,
     credential: Option<&str>,
     settings: &str,
-) -> (Result<Binding, Vec<Refusal>>, Vec<Note>) {
-    let r = open_binding(
-        style,
-        credential.map(str::as_bytes),
-        Some(settings.as_bytes()),
-    );
+) -> (Result<Bound, Vec<Refusal>>, Vec<Note>) {
+    let r = open_binding(style, Some(settings.as_bytes())).map(|binding| Bound {
+        binding,
+        credential: credential.map(str::to_string),
+    });
     let notes = r
         .as_ref()
         .ok()
-        .and_then(Binding::own_note)
+        .and_then(Bound::own_note)
         .map(|n| n.owned())
         .into_iter()
         .collect();
     (r, notes)
 }
 
-fn lines(r: Result<Binding, Vec<Refusal>>) -> Vec<String> {
+fn lines(r: Result<Bound, Vec<Refusal>>) -> Vec<String> {
     r.expect_err("the binding is refused")
         .iter()
         .map(Refusal::line)
         .collect()
 }
 
-fn own(r: Result<Binding, Vec<Refusal>>) -> Vec<(String, String)> {
-    r.expect("the binding opens").own().plain()
+fn own(r: Result<Bound, Vec<Refusal>>) -> Vec<(String, String)> {
+    r.expect("the binding opens").own()
 }
 
 /// The static styles build their header ONCE, at open, from the default presentation or the
@@ -560,13 +537,13 @@ fn framing_and_routing_fields_are_not_credential_carriers_in_any_presentation() 
         "Proxy-Connection",
     ] {
         for (style, settings) in [
-            (API_KEY, serde_json::json!({"header":name})),
-            (X_GOOG_API_KEY, serde_json::json!({"header":name})),
-            (BEARER, serde_json::json!({"own":{"header":name}})),
-            (BEARER, serde_json::json!({"passthrough":{"header":name}})),
+            (API_KEY, sonic_rs::json!({"header":name})),
+            (X_GOOG_API_KEY, sonic_rs::json!({"header":name})),
+            (BEARER, sonic_rs::json!({"own":{"header":name}})),
+            (BEARER, sonic_rs::json!({"passthrough":{"header":name}})),
             (
                 BEARER,
-                serde_json::json!({"families":[{"prefix":"sk-","header":name}]}),
+                sonic_rs::json!({"families":[{"prefix":"sk-","header":name}]}),
             ),
         ] {
             let errors = lines(open(style, Some("CREDENTIAL-CANARY"), &settings.to_string()).0);
@@ -588,7 +565,7 @@ fn framing_and_routing_fields_are_not_credential_carriers_in_any_presentation() 
         "Cookie",
         "x-custom-key",
     ] {
-        let settings = serde_json::json!({"header":name}).to_string();
+        let settings = sonic_rs::json!({"header":name}).to_string();
         let binding = open(API_KEY, Some("safe-key"), &settings).0.unwrap();
         assert_eq!(
             binding.own().plain(),
@@ -635,12 +612,12 @@ fn unicode_whitespace_removed_by_the_selected_raw_trim_is_absence_not_invalid_by
 #[test]
 fn malformed_nested_settings_are_refused_without_echoing_values_and_null_defaults_remain_valid() {
     for settings in [
-        serde_json::json!({"own":{"header":17}}),
-        serde_json::json!({"passthrough":{"trim_start":"SETTINGS-CANARY"}}),
-        serde_json::json!({"families":[{"prefix":"sk-","unknown":"SETTINGS-CANARY"}]}),
-        serde_json::json!({"families":[{"prefix":17}]}),
-        serde_json::json!({"own":{"header":"x-key","unknown":"SETTINGS-CANARY"}}),
-        serde_json::json!({"protocol":"SETTINGS-CANARY\nINJECT"}),
+        sonic_rs::json!({"own":{"header":17}}),
+        sonic_rs::json!({"passthrough":{"trim_start":"SETTINGS-CANARY"}}),
+        sonic_rs::json!({"families":[{"prefix":"sk-","unknown":"SETTINGS-CANARY"}]}),
+        sonic_rs::json!({"families":[{"prefix":17}]}),
+        sonic_rs::json!({"own":{"header":"x-key","unknown":"SETTINGS-CANARY"}}),
+        sonic_rs::json!({"protocol":"SETTINGS-CANARY\nINJECT"}),
     ] {
         let errors = lines(open(BEARER, Some("CREDENTIAL-CANARY"), &settings.to_string()).0);
         assert!(!errors.is_empty());
