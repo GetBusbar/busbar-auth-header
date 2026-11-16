@@ -5,7 +5,7 @@
 //! dialect table writes (`CORE_DIALECT_STYLES`; each key present and absent) and presents the
 //! documented field. A core-vocabulary key this plugin refused or ignored fails the case.
 
-use super::*;
+use crate::instance::Header;
 
 /// The `(name, value)` pairs of the headers `credential` presents under `config`, own mode.
 fn presented(config: &str, credential: &str) -> Vec<(String, String)> {

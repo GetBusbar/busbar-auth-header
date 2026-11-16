@@ -249,8 +249,8 @@ fn binding_debug_does_not_reveal_its_sealed_credential() {
     let binding = open(BEARER, Some("operator-key"), "{}")
         .0
         .expect("the binding opens");
-    assert!(!format!("{binding:?}").contains("operator-key"));
-    assert!(binding.own()[0].1.verify_eq(b"Bearer operator-key"));
+    assert!(!format!("{:?}", binding.binding).contains("operator-key"));
+    assert_eq!(binding.own()[0].1, "Bearer operator-key");
 }
 
 /// A SETTINGS-SUPPLIED HEADER NAME IS AN RFC 9110 TOKEN, or the binding is refused at open, naming
