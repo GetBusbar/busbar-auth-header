@@ -157,6 +157,7 @@ fn raised<S: AsRef<str>>(note: &Note<S>, cause: Cause) -> Raised {
 }
 
 /// Where the credential to present comes from on one call.
+#[derive(Clone, Copy)]
 pub(crate) enum Source<'a> {
     /// The binding's own credential, as custody resolved it (empty = keyless).
     Own(&'a [u8]),

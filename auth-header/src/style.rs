@@ -120,18 +120,6 @@ impl<'de> Visitor<'de> for DocumentVisitor {
     }
 }
 
-/// A settings blob as the object it must be: empty is `{}`, and `None` is anything else (not JSON,
-/// or JSON that is not an object).
-pub(crate) fn parse_object(bytes: &[u8]) -> Option<Settings> {
-    if bytes.is_empty() {
-        return Some(Settings::default());
-    }
-    match sonic_rs::from_slice::<Document>(bytes) {
-        Ok(Document::Object(m)) => Some(m),
-        Ok(Document::Other) | Err(_) => None,
-    }
-}
-
 /// The keys `style` reads, `None` for a style this plugin does not serve.
 fn style_keys(style: &str) -> Option<&'static [&'static str]> {
     match style {
@@ -143,6 +131,7 @@ fn style_keys(style: &str) -> Option<&'static [&'static str]> {
 }
 
 /// Whether some style reads `key`, or the kernel writes it into every style's settings.
+#[cfg(test)]
 pub(crate) fn known_key(key: &str) -> bool {
     [RAW_KEYS, BEARER_KEYS, QUERY_KEYS, PROVIDER_KEYS]
         .iter()
@@ -200,6 +189,7 @@ pub enum Note<S = String> {
     Query(S),
 }
 
+#[cfg(test)]
 impl<S: AsRef<str>> Note<S> {
     /// The names the note carries, as `(header or parameter, protocol)`: a bearer's header is
     /// [`BEARER_HEADER`]; the protocol is empty where the note names none.
