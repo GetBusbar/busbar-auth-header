@@ -46,14 +46,14 @@ fn the_bearer_shapes_core_writes_open_and_present() {
 fn the_api_key_shapes_core_writes_open_and_present() {
     assert_eq!(
         presented(
-            r#"{"style":"api-key","settings":{"header":"x-api-key","own":{},"passthrough":{},"protocol":"anthropic"}}"#,
+            r#"{"style":"api-key","settings":{"header":"x-api-key","own":{"header":"x-api-key"},"passthrough":{},"protocol":"anthropic"}}"#,
             "sk-1"
         ),
         pair("x-api-key", "sk-1")
     );
     assert_eq!(
         presented(
-            r#"{"style":"api-key","settings":{"header":"x-goog-api-key","protocol":"gemini"}}"#,
+            r#"{"style":"api-key","settings":{"header":"x-goog-api-key","own":{"header":"x-goog-api-key"},"protocol":"gemini"}}"#,
             "sk-1"
         ),
         pair("x-goog-api-key", "sk-1")
