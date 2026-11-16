@@ -290,7 +290,7 @@ pub(crate) fn trim_ows(s: &str) -> &str {
 /// The longest bearer value [`StaticScheme::present_with`] stages on the stack: an API key fits;
 /// a longer bearer (a JWT) takes one exact-size heap buffer rather than a 1 KiB zeroed probe per
 /// call (LR-116).
-pub const STACK_VALUE: usize = 512;
+const STACK_VALUE: usize = 512;
 
 /// The header a bearer presents in.
 pub(crate) const BEARER_HEADER: &str = "authorization";
