@@ -295,7 +295,7 @@ fn config_refusal(e: &sonic_rs::Error) -> Fail {
 /// One plugin instance: one bound style and the credential's handle.
 #[derive(Debug)]
 pub struct Header {
-    binding: Binding,
+    pub(crate) binding: Binding,
     secret: Option<SecretHandle>,
 }
 
@@ -404,7 +404,7 @@ impl Auth for Header {
                 answer(&self.binding, Source::Own(&[]), &mut reply)?;
             }
             Some(handle) => {
-                let secret = need::secret(handle).await.map_err(Fail::from)?;
+                let secret = need::need::secret(handle).await.map_err(Fail::from)?;
                 let bytes: &[u8] = &secret;
                 let raised = answer(&self.binding, Source::Own(bytes), &mut reply)?;
                 Self::raise(h, raised);
