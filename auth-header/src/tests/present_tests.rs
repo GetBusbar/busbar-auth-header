@@ -236,3 +236,16 @@ fn nonblank_opaque_credentials_preserve_spaces_and_tabs_in_both_modes() {
         }
     }
 }
+
+#[test]
+fn bearer_presentation_preserves_credentials_beyond_the_stack_buffer() {
+    let credential = "x".repeat(17 * 1024);
+    for mode in [Mode::Own, Mode::Passthrough] {
+        assert_eq!(
+            StaticScheme::uniform(Presentation::BEARER)
+                .present(&credential, mode)
+                .plain(),
+            vec![("authorization".into(), format!("Bearer {credential}"))]
+        );
+    }
+}

@@ -6,6 +6,7 @@
 
 use std::fmt;
 
+use busbar_plugin_abi::secure::SecureVec;
 use foldhash::HashMapExt;
 use serde::de::{self, Deserializer, MapAccess, Visitor};
 use serde::Deserialize;
@@ -311,21 +312,10 @@ fn with_bearer(key: &str, f: impl FnOnce(&[u8])) {
         staged.0[BEARER_PREFIX.len()..].copy_from_slice(key.as_bytes());
         f(staged.0);
     } else {
-        let mut value = WipedVec(vec![0_u8; len]);
-        value.0[..BEARER_PREFIX.len()].copy_from_slice(BEARER_PREFIX);
-        value.0[BEARER_PREFIX.len()..].copy_from_slice(key.as_bytes());
-        f(&value.0);
-    }
-}
-
-/// An owned buffer, wiped when it drops: a bearer longer than [`STACK_VALUE`], and a lossy copy of a
-/// caller credential. Built at its final size and never grown, so no stale copy is left behind.
-pub(crate) struct WipedVec(pub(crate) Vec<u8>);
-
-impl Drop for WipedVec {
-    fn drop(&mut self) {
-        self.0.fill(0);
-        std::hint::black_box(&*self.0);
+        let mut value = SecureVec::zeroed(len);
+        value[..BEARER_PREFIX.len()].copy_from_slice(BEARER_PREFIX);
+        value[BEARER_PREFIX.len()..].copy_from_slice(key.as_bytes());
+        f(&value);
     }
 }
 
