@@ -294,17 +294,18 @@ fn object(settings: Option<&[u8]>) -> Result<Settings, Refusal> {
 /// name a key, never a value), else the class only. The decoder's text can quote a value, so it is
 /// withheld, and no document position is named.
 #[cold]
-pub(crate) fn data_words(e: &sonic_rs::Error) -> String {
-    let text = formatted(format_args!("{e}"));
+pub(crate) fn data_words(e: &sonic_rs::Error) -> Cow<'static, str> {
+    let mut text = formatted(format_args!("{e}"));
     let cut = text
         .find(" at line ")
         .or_else(|| text.find(" at position "))
         .unwrap_or(text.len());
     let words = &text[..cut];
     if words.starts_with("missing field `") || words.starts_with("unknown field `") {
-        words.to_string()
+        text.truncate(cut);
+        Cow::Owned(text)
     } else {
-        "a field is missing or has the wrong type (the decoder's text is withheld)".to_string()
+        Cow::Borrowed("a field is missing or has the wrong type (the decoder's text is withheld)")
     }
 }
 
