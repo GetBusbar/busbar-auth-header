@@ -18,7 +18,7 @@ use busbar_plugin_abi::secure::SecureVec;
 use busbar_plugin_abi::{auth, Auth};
 use serde::Deserialize;
 
-use crate::style::{self, formatted, Binding, Note, Refusal};
+use crate::style::{self, Binding, Note, Refusal};
 
 /// The four styles this plugin implements: the core vocabulary's `bearer` and `api-key`, plus
 /// `x-goog-api-key` and `query-key`.
@@ -47,12 +47,14 @@ pub(crate) mod diag {
 /// refused by name.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Config {
+struct Config<'a> {
     style: String,
     #[serde(default)]
     credential: Option<SecretRef>,
-    #[serde(default)]
-    settings: Option<sonic_rs::Value>,
+    /// The settings' own JSON text, borrowed from the config (no re-serialised copy): the style
+    /// judges it.
+    #[serde(default, borrow)]
+    settings: Option<sonic_rs::LazyValue<'a>>,
 }
 
 /// `{"$secret": n}`, the position core wrote for the credential (IF §6.3, §12.7).
@@ -288,9 +290,9 @@ pub(crate) fn answer(
 /// The refusal text of a config that is not the `{style, credential, settings}` shape: serde's words
 /// for a missing or unknown key (they name a key, never a value), else the class only.
 fn config_refusal(e: &sonic_rs::Error) -> Fail {
-    Fail::refused_because(
+    Fail::refused_format(
         refused::R_CONFIG,
-        formatted(format_args!("config: {}", style::data_words(e))),
+        format_args!("config: {}", style::data_words(e)),
     )
 }
 
@@ -306,18 +308,14 @@ impl Header {
     /// `open`; there is no I/O in it and no older shape to convert (a 1.5.5 provider's `auth:`
     /// block became one `{style, credential, settings}` instance in core's config load, §12.10).
     pub(crate) fn from_config(bytes: &[u8]) -> Result<Self, Fail> {
-        let config: Config = sonic_rs::from_slice(bytes).map_err(|e| config_refusal(&e))?;
-        let settings = match &config.settings {
-            Some(value) => Some(sonic_rs::to_string(value).map_err(|e| config_refusal(&e))?),
-            None => None,
-        };
-        let binding = style::open_binding(&config.style, settings.as_deref().map(str::as_bytes))
-            .map_err(|refusals| {
-                Fail::refused_because(
-                    refused::R_CONFIG,
-                    formatted(format_args!("{}", Lines(&refusals))),
-                )
-            })?;
+        let config: Config<'_> = sonic_rs::from_slice(bytes).map_err(|e| config_refusal(&e))?;
+        let settings = config
+            .settings
+            .as_ref()
+            .map(|value| value.as_raw_str().as_bytes());
+        let binding = style::open_binding(&config.style, settings).map_err(|refusals| {
+            Fail::refused_format(refused::R_CONFIG, format_args!("{}", Lines(&refusals)))
+        })?;
         Ok(Self {
             binding,
             secret: config.credential.map(|c| SecretHandle(c.n)),
@@ -377,19 +375,32 @@ impl Open for Header {
             .errors(crate::ERRORS);
         for style in STYLES {
             d.item_text(auth::tag::D_OUTBOUND_STYLE, style);
-            d.item(auth::tag::D_STYLE_FLAGS, &style_flags(style));
+            d.item_parts(auth::tag::D_STYLE_FLAGS, &style_parts(style));
         }
     }
 }
 
-/// The body of one `D_STYLE_FLAGS` item: `MaskRec { mask }` (little-endian `u64`), then the style
-/// word. Every style here is bound to one request's header, read per call through custody, so
-/// core never caches or shares it (`STYLE_PER_REQUEST`).
+/// The body of one `D_STYLE_FLAGS` item, borrowed: `MaskRec { mask }` (little-endian `u64`), then the
+/// style word, written by the describe as two parts with no assembled copy. Every style here is
+/// bound to one request's header, read per call through custody, so core never caches or shares it
+/// (`STYLE_PER_REQUEST`).
+fn style_parts(style: &str) -> [&[u8]; 2] {
+    const MASK: [u8; 8] = auth::STYLE_PER_REQUEST.to_le_bytes();
+    [&MASK, style.as_bytes()]
+}
+
+/// The `D_STYLE_FLAGS` body `style_parts` writes, as one record body (the tests read it back).
+#[cfg(test)]
 pub(crate) fn style_flags(style: &str) -> Vec<u8> {
-    let mut body = Vec::with_capacity(8 + style.len());
-    body.extend_from_slice(&auth::STYLE_PER_REQUEST.to_le_bytes());
-    body.extend_from_slice(style.as_bytes());
-    body
+    let mut out = Reply::new();
+    out.put_parts(auth::tag::D_STYLE_FLAGS, &style_parts(style))
+        .expect("style fits");
+    Records::new(out.as_bytes())
+        .next()
+        .expect("one record")
+        .expect("a well-formed record")
+        .body
+        .to_vec()
 }
 
 impl Auth for Header {
