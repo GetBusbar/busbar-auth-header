@@ -18,14 +18,6 @@ pub(crate) fn formatted(args: fmt::Arguments<'_>) -> String {
     fmt::format(args)
 }
 
-/// `parts` joined into one string of exactly their length: one allocation, which the reply's
-/// `Box<str>` then takes over without a shrinking copy.
-#[cold]
-#[inline(never)]
-pub(crate) fn joined(parts: &[&str]) -> String {
-    parts.concat()
-}
-
 /// Raise one diagnostic line (WARN, with its declared error number) in this call's log. Called only
 /// when a credential cannot be presented, never for a request that is served.
 #[cold]
