@@ -8,6 +8,7 @@
 //! but that one read.
 
 use std::fmt;
+use std::sync::Arc;
 
 use busbar_plugin_abi::fail::{refused, Fail};
 use busbar_plugin_abi::host::Host;
@@ -18,7 +19,7 @@ use busbar_plugin_abi::secure::SecureVec;
 use busbar_plugin_abi::{auth, Auth};
 use serde::Deserialize;
 
-use crate::style::{self, Binding, Note, Refusal};
+use crate::style::{self, Binding, Cause, NoteLine, Refusal};
 
 /// The four styles this plugin implements: the core vocabulary's `bearer` and `api-key`, plus
 /// `x-goog-api-key` and `query-key`.
@@ -35,7 +36,7 @@ pub(crate) const STYLES: [&str; 4] = [
 pub(crate) mod diag {
     /// A credential-family table's credential omitted for invalid bytes.
     pub const CREDENTIAL_INVALID_BYTES: u16 = 4030;
-    /// A static header, or a query parameter ([`super::Note::Query`]), omitted for invalid bytes
+    /// A static header, or a query parameter ([`crate::style::Note::Query`]), omitted for invalid bytes
     /// (the named value, `header=` or `param=`, tells the two apart).
     pub const APIKEY_INVALID_BYTES: u16 = 4032;
     /// A bearer omitted for invalid bytes.
@@ -80,82 +81,23 @@ impl fmt::Display for Lines<'_> {
     }
 }
 
-/// Why a credential presented nothing: the reason a note's line gives.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Cause {
-    /// The credential holds a byte no header value may carry (1.5.5's reason).
-    InvalidByte,
-    /// A caller's credential is not valid UTF-8.
-    NotUtf8,
-}
-
-/// The diagnostic a note raises for `cause`: its error number, then the message and the line's
-/// named values as ` name=value` (names and reasons only, never credential bytes). A caller
-/// credential that is not valid UTF-8 says so, in place of 1.5.5's reason (it need hold no control
-/// character).
-pub(crate) fn note_line<S: AsRef<str>>(n: &Note<S>, cause: Cause) -> (u16, String) {
-    let (control, family) = match cause {
-        Cause::InvalidByte => ("ASCII control character", "e.g. a trailing newline"),
-        Cause::NotUtf8 => ("not valid UTF-8", "not valid UTF-8"),
-    };
-    // The line is `{head}{what}{tail}{first}{sep}{second}`: the parts differ per note, the words
-    // are fixed.
-    let (number, head, what, tail, first, sep, second) = match n {
-        Note::Header(header) => (
-            diag::APIKEY_INVALID_BYTES,
-            "egress credential contains invalid header bytes (",
-            control,
-            "); omitting auth header — upstream will reject with 401 header=",
-            header.as_ref(),
-            "",
-            "",
-        ),
-        Note::Bearer(protocol) => (
-            diag::AUTH_INVALID_HEADER_BYTES,
-            "authorization credential contains invalid header bytes (",
-            control,
-            "); omitting auth header — upstream will reject with 401 protocol=",
-            protocol.as_ref(),
-            "",
-            "",
-        ),
-        Note::Query(param) => (
-            diag::APIKEY_INVALID_BYTES,
-            "egress credential contains invalid bytes (",
-            control,
-            "); omitting the auth query parameter — upstream will reject with 401 param=",
-            param.as_ref(),
-            "",
-            "",
-        ),
-        Note::Family(protocol, header) => (
-            diag::CREDENTIAL_INVALID_BYTES,
-            "auth credential contains bytes invalid for an HTTP header value (",
-            family,
-            "); omitting the credential header — upstream will return 401, check the key configuration protocol=",
-            protocol.as_ref(),
-            " header=",
-            header.as_ref(),
-        ),
-    };
-    (
-        number,
-        crate::cold::joined(&[head, what, tail, first, sep, second]),
-    )
-}
-
-/// One diagnostic to log: its declared error number and its text.
+/// One diagnostic to log: its declared error number and its text, the binding's line worded at
+/// open (shared, not composed per request).
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Raised {
     /// The error number (`diag::*`).
     pub number: u16,
     /// The line, naming the field and protocol and never a credential byte.
-    pub text: String,
+    pub text: Arc<str>,
 }
 
-fn raised<S: AsRef<str>>(note: &Note<S>, cause: Cause) -> Raised {
-    let (number, text) = note_line(note, cause);
-    Raised { number, text }
+impl Raised {
+    fn of(line: &NoteLine) -> Self {
+        Self {
+            number: line.number,
+            text: Arc::clone(&line.text),
+        }
+    }
 }
 
 /// Where the credential to present comes from on one call.
@@ -255,8 +197,8 @@ pub(crate) fn answer(
             });
             if !presented {
                 diagnostic = binding
-                    .own_note(credential)
-                    .map(|note| raised(&note, Cause::InvalidByte));
+                    .own_line(credential, Cause::InvalidByte)
+                    .map(Raised::of);
             }
         }
         Source::Caller { header, value } => {
@@ -268,16 +210,16 @@ pub(crate) fn answer(
                     });
                     if !presented {
                         diagnostic = binding
-                            .passthrough_note(credential)
-                            .map(|note| raised(&note, Cause::InvalidByte));
+                            .passthrough_line(credential, Cause::InvalidByte)
+                            .map(Raised::of);
                     }
                 }
                 Err(_) => {
                     let text = lossy(token);
                     let credential = std::str::from_utf8(&text).unwrap_or_default();
                     diagnostic = binding
-                        .passthrough_note(credential)
-                        .map(|note| raised(&note, Cause::NotUtf8));
+                        .passthrough_line(credential, Cause::NotUtf8)
+                        .map(Raised::of);
                 }
             }
         }
@@ -292,7 +234,7 @@ pub(crate) fn answer(
 fn config_refusal(e: &sonic_rs::Error) -> Fail {
     Fail::refused_format(
         refused::R_CONFIG,
-        format_args!("config: {}", style::data_words(e)),
+        format_args!("config: {}", crate::opening::data_words(e)),
     )
 }
 
@@ -313,9 +255,10 @@ impl Header {
             .settings
             .as_ref()
             .map(|value| value.as_raw_str().as_bytes());
-        let binding = style::open_binding(&config.style, settings).map_err(|refusals| {
-            Fail::refused_format(refused::R_CONFIG, format_args!("{}", Lines(&refusals)))
-        })?;
+        let binding =
+            crate::opening::open_binding(&config.style, settings).map_err(|refusals| {
+                Fail::refused_format(refused::R_CONFIG, format_args!("{}", Lines(&refusals)))
+            })?;
         Ok(Self {
             binding,
             secret: config.credential.map(|c| SecretHandle(c.n)),

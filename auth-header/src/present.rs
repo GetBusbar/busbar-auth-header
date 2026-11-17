@@ -183,6 +183,11 @@ impl StaticScheme {
         !self.families.is_empty()
     }
 
+    /// How many credential-family rows the table holds.
+    pub(crate) fn family_count(&self) -> usize {
+        self.families.len()
+    }
+
     /// Whether the selected presentation trims the credential to nothing. Empty material is an
     /// absent credential, not an invalid one: it presents no field and raises no note.
     pub(crate) fn empty_after_trim(&self, credential: &str, mode: Mode) -> bool {
