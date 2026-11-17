@@ -10,6 +10,18 @@ use super::*;
 
 use busbar_plugin_abi::records::{tag, FactRec};
 
+#[test]
+fn lossy_caller_text_uses_shared_byte_custody() {
+    for raw in [
+        &b"sk-\xff\xfe\xe2\x82x"[..],
+        b"\xf0\x9f\x92",
+        b"\xffvalid\xff",
+    ] {
+        let text: busbar_plugin_abi::secure::SecureVec = lossy(raw);
+        assert_eq!(text.as_slice(), String::from_utf8_lossy(raw).as_bytes());
+    }
+}
+
 /// One answer, decoded: the fields it presented as `(tag, name, value)` and its facts.
 #[derive(Debug, PartialEq, Eq)]
 struct Decoded {
