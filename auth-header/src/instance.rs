@@ -14,10 +14,10 @@ use busbar_plugin_abi::host::Host;
 use busbar_plugin_abi::need::{self, ChainBytes, SecretHandle};
 use busbar_plugin_abi::plugin::{Describe, Endpoints, Open};
 use busbar_plugin_abi::records::{Full, Records, Reply, Writer};
+use busbar_plugin_abi::secure::SecureVec;
 use busbar_plugin_abi::{auth, Auth};
 use serde::Deserialize;
 
-use crate::present::WipedVec;
 use crate::style::{self, formatted, Binding, Note, Refusal};
 
 /// The four styles this plugin implements: the core vocabulary's `bearer` and `api-key`, plus
@@ -191,20 +191,21 @@ fn caller_token<'a>(header: &str, value: &'a [u8]) -> &'a [u8] {
 /// `raw` with each invalid sequence replaced by U+FFFD, built at its exact size and wiped on drop:
 /// the text a caller's unpresentable credential is judged on (its family prefix, whether it is
 /// blank), never shown.
-fn lossy(raw: &[u8]) -> WipedVec {
+fn lossy(raw: &[u8]) -> SecureVec {
     let size: usize = raw
         .utf8_chunks()
         .map(|chunk| chunk.valid().len() + if chunk.invalid().is_empty() { 0 } else { 3 })
         .sum();
-    let mut text = WipedVec(Vec::with_capacity(size));
+    let mut text = SecureVec::zeroed(size);
+    let mut at = 0;
     for chunk in raw.utf8_chunks() {
-        text.0.extend_from_slice(chunk.valid().as_bytes());
+        let end = at + chunk.valid().len();
+        text[at..end].copy_from_slice(chunk.valid().as_bytes());
+        at = end;
         if !chunk.invalid().is_empty() {
-            text.0.extend_from_slice(
-                char::REPLACEMENT_CHARACTER
-                    .encode_utf8(&mut [0; 4])
-                    .as_bytes(),
-            );
+            let replacement = "\u{FFFD}".as_bytes();
+            text[at..at + replacement.len()].copy_from_slice(replacement);
+            at += replacement.len();
         }
     }
     text
@@ -271,7 +272,7 @@ pub(crate) fn answer(
                 }
                 Err(_) => {
                     let text = lossy(token);
-                    let credential = std::str::from_utf8(&text.0).unwrap_or_default();
+                    let credential = std::str::from_utf8(&text).unwrap_or_default();
                     diagnostic = binding
                         .passthrough_note(credential)
                         .map(|note| raised(&note, Cause::NotUtf8));
