@@ -201,25 +201,14 @@ fn canonical(m: &Settings<'_>) -> Result<String, Refusal> {
 }
 
 /// The canonical config `{style, credential?, settings}` around the canonical `settings` object
-/// ([`Opened::settled`]); `secret` is the credential's secret position.
-///
-/// # Errors
-///
-/// A `config:` line when the style word cannot be written back (it always can: it was read).
-pub(crate) fn canonical_config(
-    style: &str,
-    secret: Option<u32>,
-    settings: &str,
-) -> Result<String, Refusal> {
-    let style = sonic_rs::to_string(style)
-        .map_err(|_| String::from("config: the style cannot be written back"))?;
+/// ([`Opened::settled`]); `secret` is the credential's secret position. `style` is one of the served
+/// style words ([`open_binding`] refuses any other): plain ASCII that needs no JSON escape.
+pub(crate) fn canonical_config(style: &str, secret: Option<u32>, settings: &str) -> String {
     let credential = match secret {
         Some(n) => format!("\"credential\":{{\"$secret\":{n}}},"),
         None => String::new(),
     };
-    Ok(format!(
-        "{{\"style\":{style},{credential}\"settings\":{settings}}}"
-    ))
+    format!("{{\"style\":\"{style}\",{credential}\"settings\":{settings}}}")
 }
 
 /// One INFO report line per 1.5.5 key the conversion dropped, naming the key and never its value.
@@ -291,12 +280,12 @@ fn bind(style: &str, m: &Settings<'_>) -> Result<Binding, Refusal> {
             )));
         }
         let presentation = Presentation::raw(param);
-        return Ok(Binding {
-            families: Vec::new(),
-            own: presentation.clone(),
-            passthrough: presentation,
-            query: true,
-        });
+        return Ok(indexed(
+            Vec::new(),
+            presentation.clone(),
+            presentation,
+            true,
+        ));
     }
     let mut default = if style == BEARER {
         Presentation::BEARER
@@ -333,12 +322,34 @@ fn bind(style: &str, m: &Settings<'_>) -> Result<Binding, Refusal> {
         }
         None => default,
     };
-    Ok(Binding {
+    Ok(indexed(families, own, passthrough, false))
+}
+
+/// A [`Binding`] of `families` (in precedence order) with its prefix index: each prefix to the first
+/// row that carries it, and the longest prefix's byte length, so a call finds its row by key.
+pub(crate) fn indexed(
+    families: Vec<Family>,
+    own: Presentation,
+    passthrough: Presentation,
+    query: bool,
+) -> Binding {
+    let mut index = BTreeMap::new();
+    for (row, family) in families.iter().enumerate() {
+        index.entry(family.prefix.clone()).or_insert(row);
+    }
+    let longest = families
+        .iter()
+        .map(|family| family.prefix.len())
+        .max()
+        .unwrap_or(0);
+    Binding {
         families,
         own,
         passthrough,
-        query: false,
-    })
+        query,
+        index,
+        longest,
+    }
 }
 
 #[cfg(test)]

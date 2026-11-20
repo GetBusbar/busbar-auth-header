@@ -25,12 +25,7 @@ pub(crate) fn scheme(
     own: Presentation,
     passthrough: Presentation,
 ) -> Binding {
-    Binding {
-        families,
-        own,
-        passthrough,
-        query: false,
-    }
+    crate::opening::indexed(families, own, passthrough, false)
 }
 
 /// A header binding of the same presentation whatever the credential or mode.

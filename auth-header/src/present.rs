@@ -7,6 +7,8 @@
 //! [`Binding`] in either credential mode ([`Mode`]). The header-value rule is this module's own
 //! ([`is_legal_header_value`]).
 
+use std::collections::BTreeMap;
+
 use busbar_plugin_abi::secure::SecureVec;
 use serde::Deserialize;
 
@@ -119,6 +121,11 @@ pub struct Binding {
     pub(crate) passthrough: Presentation,
     /// Whether the field is a query parameter ([`QUERY_KEY`]), not a header.
     pub(crate) query: bool,
+    /// Each family prefix, to the first row (precedence order) that carries it: built once when the
+    /// instance opens, so a call finds its row by key, never by scanning the table.
+    pub(crate) index: BTreeMap<String, usize>,
+    /// The byte length of the longest family prefix: no longer probe can match a row.
+    pub(crate) longest: usize,
 }
 
 impl Binding {
@@ -126,16 +133,20 @@ impl Binding {
     /// credential (leading whitespace trimmed) starts with, else the presentation for the mode.
     pub(crate) fn presentation(&self, credential: &str, mode: Mode) -> &Presentation {
         let trimmed = credential.trim_start();
-        self.families
-            .iter()
-            .find(|family| trimmed.starts_with(family.prefix.as_str()))
-            .map_or(
-                match mode {
-                    Mode::Own => &self.own,
-                    Mode::Passthrough => &self.passthrough,
-                },
-                |family| &family.presented,
-            )
+        // Every prefix of the credential, on a char boundary and no longer than the longest family
+        // prefix, is one probe of the index; the lowest row among the hits is first in precedence.
+        let row = core::iter::once(0)
+            .chain(trimmed.char_indices().map(|(at, c)| at + c.len_utf8()))
+            .take_while(|&end| end <= self.longest)
+            .filter_map(|end| trimmed.get(..end).and_then(|probe| self.index.get(probe)))
+            .min();
+        match row.and_then(|&row| self.families.get(row)) {
+            Some(family) => &family.presented,
+            None => match mode {
+                Mode::Own => &self.own,
+                Mode::Passthrough => &self.passthrough,
+            },
+        }
     }
 
     /// Present `credential` in `mode` BY REFERENCE, in one pass: `emit(name, value)` once, or never

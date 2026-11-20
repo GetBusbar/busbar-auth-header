@@ -35,6 +35,8 @@ pub(crate) enum Cause {
 /// number, then the message and the line's named values as ` name=value` (the field the credential would
 /// have ridden in, a header or a parameter, and the reason; never credential bytes). A caller credential that is
 /// not valid UTF-8 says so, in place of 1.5.5's reason (it need hold no control character).
+#[cold]
+#[inline(never)]
 pub(crate) fn line(binding: &Binding, presentation: &Presentation, cause: Cause) -> (u16, String) {
     let (control, family) = match cause {
         Cause::InvalidByte => ("ASCII control character", "e.g. a trailing newline"),
