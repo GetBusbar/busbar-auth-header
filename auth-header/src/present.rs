@@ -1,15 +1,24 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! THE HEADER PRESENTATION: `bearer`, `api-key`, `x-goog-api-key`, and a dialect's credential-family
-//! table. The legality rules are this module's own ([`is_legal_header_value`], [`is_header_name_token`]).
-
-use std::fmt;
+//! THE STYLES AND THEIR PRESENTATION: `bearer`, `api-key`, `query-key` and a credential-family
+//! table. An instance binds one style to its settings
+//! (`crate::opening::open_binding`); the per-request `outbound` call presents through the
+//! [`Binding`] in either credential mode ([`Mode`]). The header-value rule is this module's own
+//! ([`is_legal_header_value`]).
 
 use busbar_plugin_abi::secure::SecureVec;
-use foldhash::HashMapExt;
-use serde::de::{self, Deserializer, MapAccess, Visitor};
 use serde::Deserialize;
+
+/// `authorization: Bearer <credential>`.
+pub const BEARER: &str = "bearer";
+/// The credential in a custom header (`api-key` unless settings name another).
+pub const API_KEY: &str = "api-key";
+/// The credential as a QUERY PARAMETER on the request target (`?key=<credential>` unless
+/// settings name another `param`), never a header.
+pub const QUERY_KEY: &str = "query-key";
+/// The query parameter [`QUERY_KEY`] presents under when the settings name none.
+pub const QUERY_KEY_DEFAULT_PARAM: &str = "key";
 
 /// How one static credential is presented (the contract's `CredentialHeader`, as settings data):
 /// `authorization: Bearer <credential>` (`header` absent), or the credential in `header`.
@@ -33,8 +42,7 @@ impl Presentation {
         trim_start: false,
     };
 
-    /// The credential in `header`, preserving its nonblank bytes. An owned `String` moves in;
-    /// only a borrowed name is copied, once, when the binding opens.
+    /// The credential in `header`, preserving its nonblank bytes.
     pub fn raw(header: impl Into<String>) -> Self {
         Self {
             header: Some(header.into()),
@@ -44,9 +52,9 @@ impl Presentation {
 }
 
 /// One credential-family row (the contract's `CredentialFamily`): a credential starting with
-/// `prefix` (leading whitespace trimmed) is presented as `presented`. Its settings form is one flat
-/// object: `prefix`, then the [`Presentation`]'s own keys.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// `prefix` (leading whitespace trimmed) is presented as `presented`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(from = "Row")]
 pub struct Family {
     /// The credential prefix.
     pub prefix: String,
@@ -54,61 +62,26 @@ pub struct Family {
     pub presented: Presentation,
 }
 
-impl<'de> Deserialize<'de> for Family {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        deserializer.deserialize_map(FamilyVisitor)
-    }
+/// A family row's settings form: one flat object, `prefix` then the [`Presentation`]'s own keys.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Row {
+    prefix: String,
+    #[serde(default)]
+    header: Option<String>,
+    #[serde(default)]
+    trim_start: bool,
 }
 
-/// Reads a family row's flat settings object, field by field.
-struct FamilyVisitor;
-
-impl<'de> Visitor<'de> for FamilyVisitor {
-    type Value = Family;
-
-    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("struct Family")
-    }
-
-    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Family, A::Error> {
-        let mut prefix: Option<String> = None;
-        let mut header: Option<Option<String>> = None;
-        let mut trim_start: Option<bool> = None;
-        while let Some(key) = map.next_key::<String>()? {
-            match key.as_str() {
-                "prefix" => {
-                    if prefix.is_some() {
-                        return Err(de::Error::duplicate_field("prefix"));
-                    }
-                    prefix = Some(map.next_value()?);
-                }
-                "header" => {
-                    if header.is_some() {
-                        return Err(de::Error::duplicate_field("header"));
-                    }
-                    header = Some(map.next_value()?);
-                }
-                "trim_start" => {
-                    if trim_start.is_some() {
-                        return Err(de::Error::duplicate_field("trim_start"));
-                    }
-                    trim_start = Some(map.next_value()?);
-                }
-                other => {
-                    return Err(de::Error::custom(format_args!("unknown field `{other}`")));
-                }
-            }
-        }
-        let Some(prefix) = prefix else {
-            return Err(de::Error::missing_field("prefix"));
-        };
-        Ok(Family {
-            prefix,
+impl From<Row> for Family {
+    fn from(row: Row) -> Self {
+        Self {
+            prefix: row.prefix,
             presented: Presentation {
-                header: header.unwrap_or_default(),
-                trim_start: trim_start.unwrap_or_default(),
+                header: row.header,
+                trim_start: row.trim_start,
             },
-        })
+        }
     }
 }
 
@@ -116,187 +89,86 @@ impl<'de> Visitor<'de> for FamilyVisitor {
 /// (the caller's credential, lent as `O_CALLER_CRED`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
-    /// The credential the binding was opened with.
+    /// The operator's own credential, read through custody on each call.
     Own,
     /// The caller's verified credential.
     Passthrough,
 }
 
-/// Which presentation a credential selects: a credential-family row (by its position), or the
-/// mode's own default.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Pick {
-    /// The credential-family row at this position.
-    Family(usize),
-    /// No row matched: the presentation for the mode.
-    Default,
+/// What presenting one credential came to.
+pub enum Presented<'a> {
+    /// Its field was emitted.
+    Sent,
+    /// No credential (blank, or trimmed to nothing): no field, and no fault.
+    Absent,
+    /// It holds a byte no header value may carry: no field. The presentation that omitted it names
+    /// the diagnostic.
+    Unpresentable(&'a Presentation),
 }
 
-/// A static style's whole presentation (the contract's `EgressScheme::Static`): the family table,
-/// then the presentation by mode.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct StaticScheme {
+/// One bound style (the contract's `EgressScheme::Static`): the family table, the presentation by
+/// mode, and whether the field is a query parameter. It holds no credential: the own credential is read through
+/// custody on every call, the caller's is lent with the call.
+#[derive(Debug)]
+pub struct Binding {
     /// The credential-family table, in precedence order (may be empty).
-    families: Vec<Family>,
-    /// The rows by the first byte of their prefix, each bucket in table order: a credential tests
-    /// only the rows that could match it.
-    heads: foldhash::HashMap<u8, Vec<usize>>,
-    /// The first row with an empty prefix, which matches every credential.
-    wildcard: Option<usize>,
+    pub(crate) families: Vec<Family>,
     /// How an own credential that matches no family is presented.
-    pub own: Presentation,
+    pub(crate) own: Presentation,
     /// How a forwarded caller credential that matches no family is presented.
-    pub passthrough: Presentation,
+    pub(crate) passthrough: Presentation,
+    /// Whether the field is a query parameter ([`QUERY_KEY`]), not a header.
+    pub(crate) query: bool,
 }
 
-impl StaticScheme {
-    /// A scheme from its family table (in precedence order) and its two default presentations.
-    pub fn new(families: Vec<Family>, own: Presentation, passthrough: Presentation) -> Self {
-        let mut heads: foldhash::HashMap<u8, Vec<usize>> = foldhash::HashMap::new();
-        let mut wildcard = None;
-        for (row, family) in families.iter().enumerate() {
-            match family.prefix.as_bytes().first() {
-                Some(first) => heads.entry(*first).or_default().push(row),
-                None => {
-                    if wildcard.is_none() {
-                        wildcard = Some(row);
-                    }
-                }
-            }
-        }
-        Self {
-            families,
-            heads,
-            wildcard,
-            own,
-            passthrough,
-        }
-    }
-
-    /// The same presentation whatever the credential or mode.
-    pub fn uniform(p: Presentation) -> Self {
-        Self::new(Vec::new(), p.clone(), p)
-    }
-
-    /// Whether the scheme carries a credential-family table.
-    pub fn has_families(&self) -> bool {
-        !self.families.is_empty()
-    }
-
-    /// How many credential-family rows the table holds.
-    pub(crate) fn family_count(&self) -> usize {
-        self.families.len()
-    }
-
-    /// Whether the selected presentation trims the credential to nothing. Empty material is an
-    /// absent credential, not an invalid one: it presents no field and raises no note.
-    pub(crate) fn empty_after_trim(&self, credential: &str, mode: Mode) -> bool {
-        let credential = trim_ows(credential);
-        credential.is_empty()
-            || matches!(
-                self.presentation(credential, mode),
-                Presentation {
-                    header: Some(_),
-                    trim_start: true,
-                }
-            ) && credential.trim_start().is_empty()
-    }
-
-    /// The first credential-family row whose prefix the credential (leading whitespace trimmed)
-    /// starts with, else the presentation for the mode.
-    pub fn pick(&self, credential: &str) -> Pick {
-        let trimmed = credential.trim_start();
-        let by_head = trimmed
-            .as_bytes()
-            .first()
-            .and_then(|first| self.heads.get(first))
-            .and_then(|rows| {
-                rows.iter().copied().find(|&row| {
-                    self.families
-                        .get(row)
-                        .is_some_and(|family| trimmed.starts_with(family.prefix.as_str()))
-                })
-            });
-        match (by_head, self.wildcard) {
-            (Some(row), Some(wild)) => Pick::Family(row.min(wild)),
-            (Some(row), None) | (None, Some(row)) => Pick::Family(row),
-            (None, None) => Pick::Default,
-        }
-    }
-
-    /// The presentation a [`Pick`] names, for `mode`.
-    pub fn presentation_of(&self, pick: Pick, mode: Mode) -> &Presentation {
-        match pick {
-            Pick::Family(row) => self
-                .families
-                .get(row)
-                .map_or_else(|| self.default_for(mode), |family| &family.presented),
-            Pick::Default => self.default_for(mode),
-        }
-    }
-
+impl Binding {
     /// How `credential` is presented in `mode`: the first credential-family row whose prefix the
     /// credential (leading whitespace trimmed) starts with, else the presentation for the mode.
-    pub fn presentation(&self, credential: &str, mode: Mode) -> &Presentation {
-        self.presentation_of(self.pick(credential), mode)
+    pub(crate) fn presentation(&self, credential: &str, mode: Mode) -> &Presentation {
+        let trimmed = credential.trim_start();
+        self.families
+            .iter()
+            .find(|family| trimmed.starts_with(family.prefix.as_str()))
+            .map_or(
+                match mode {
+                    Mode::Own => &self.own,
+                    Mode::Passthrough => &self.passthrough,
+                },
+                |family| &family.presented,
+            )
     }
 
-    /// The presentation for `mode` when no family row applies.
-    fn default_for(&self, mode: Mode) -> &Presentation {
-        match mode {
-            Mode::Own => &self.own,
-            Mode::Passthrough => &self.passthrough,
-        }
-    }
-
-    /// Present `credential` in `mode` BY REFERENCE: `emit(name, value)` once, or never when the
-    /// credential cannot be presented. Answers whether it emitted.
-    pub fn present_with(
+    /// Present `credential` in `mode` BY REFERENCE, in one pass: `emit(name, value)` once, or never
+    /// (no credential, or one that cannot be presented).
+    pub fn present(
         &self,
         credential: &str,
         mode: Mode,
         emit: impl FnOnce(&str, &[u8]),
-    ) -> bool {
-        if trim_ows(credential).is_empty() {
-            return false;
+    ) -> Presented<'_> {
+        // Blank but for optional whitespace (SP and HTAB, RFC 9110 §5.6.3) is no credential.
+        if credential.trim_matches([' ', '\t']).is_empty() {
+            return Presented::Absent;
         }
-        match self.presentation(credential, mode) {
-            Presentation {
-                header: Some(header),
-                trim_start,
-            } => {
-                let key = if *trim_start {
-                    credential.trim_start()
-                } else {
-                    credential
-                };
-                if key.is_empty() || !is_legal_header_value(key) {
-                    return false;
-                }
-                emit(header.as_str(), key.as_bytes());
-                true
-            }
-            Presentation { header: None, .. } => {
-                if !is_legal_header_value(credential) {
-                    return false;
-                }
-                with_bearer(credential, |value| emit(BEARER_HEADER, value));
-                true
-            }
+        let presentation = self.presentation(credential, mode);
+        let value = if presentation.trim_start && presentation.header.is_some() {
+            credential.trim_start()
+        } else {
+            credential
+        };
+        if value.is_empty() {
+            return Presented::Absent;
         }
+        if !is_legal_header_value(value) {
+            return Presented::Unpresentable(presentation);
+        }
+        match &presentation.header {
+            Some(header) => emit(header, value.as_bytes()),
+            None => with_bearer(value, |bearer| emit(BEARER_HEADER, bearer)),
+        }
+        Presented::Sent
     }
 }
-
-/// `s` with its leading and trailing optional whitespace (SP and HTAB, RFC 9110 §5.6.3) removed:
-/// empty for a blank credential, which presents no field.
-pub(crate) fn trim_ows(s: &str) -> &str {
-    s.trim_matches([' ', '\t'])
-}
-
-/// The longest bearer value [`StaticScheme::present_with`] stages on the stack: an API key fits;
-/// a longer bearer (a JWT) takes one exact-size heap buffer rather than a 1 KiB zeroed probe per
-/// call (LR-116).
-const STACK_VALUE: usize = 512;
 
 /// The header a bearer presents in.
 pub(crate) const BEARER_HEADER: &str = "authorization";
@@ -304,18 +176,15 @@ pub(crate) const BEARER_HEADER: &str = "authorization";
 /// The bearer scheme's prefix (`Authorization: Bearer <key>`).
 const BEARER_PREFIX: &[u8] = b"Bearer ";
 
-/// Run `f` over `Bearer <key>`, staged on the stack when it
-/// fits [`STACK_VALUE`], else in a heap buffer; either is wiped when it drops. Only the staged
-/// prefix of the stack buffer ever holds credential bytes, so only that prefix is wiped: a whole
-/// [`STACK_VALUE`] volatile wipe per request would cost more than the presentation itself.
+/// Run `f` over `Bearer <key>`, staged on the stack: in 512 bytes when it fits (an API key), in
+/// 4 KiB when that fits (a JWT), else in one exact-size heap buffer. Each is wiped when it drops.
+/// The stack buffer is sized to the value because zeroing it is most of what staging costs.
 fn with_bearer(key: &str, f: impl FnOnce(&[u8])) {
     let len = BEARER_PREFIX.len() + key.len();
-    if len <= STACK_VALUE {
-        let mut buf = [0_u8; STACK_VALUE];
-        let staged = Wiped(&mut buf[..len]);
-        staged.0[..BEARER_PREFIX.len()].copy_from_slice(BEARER_PREFIX);
-        staged.0[BEARER_PREFIX.len()..].copy_from_slice(key.as_bytes());
-        f(staged.0);
+    if len <= 512 {
+        staged::<512>(key, len, f);
+    } else if len <= 4096 {
+        staged::<4096>(key, len, f);
     } else {
         let mut value = SecureVec::zeroed(len);
         value[..BEARER_PREFIX.len()].copy_from_slice(BEARER_PREFIX);
@@ -324,36 +193,24 @@ fn with_bearer(key: &str, f: impl FnOnce(&[u8])) {
     }
 }
 
-/// Whether `s` is a legal header value: byte for byte the rule `HeaderValue::from_str` applies
-/// (visible ASCII, obs-text and HTAB; no control byte and no DEL).
-pub(crate) fn is_legal_header_value(s: &str) -> bool {
-    s.bytes().all(|b| (b >= 0x20 && b != 0x7F) || b == b'\t')
+/// [`with_bearer`] in a stack buffer of `N` bytes. Only its first `len` bytes ever hold credential
+/// bytes, so only those are wiped: a volatile wipe of the whole buffer per request would cost more
+/// than the presentation itself.
+fn staged<const N: usize>(key: &str, len: usize, f: impl FnOnce(&[u8])) {
+    let mut buf = [0_u8; N];
+    let staged = Wiped(&mut buf[..len]);
+    staged.0[..BEARER_PREFIX.len()].copy_from_slice(BEARER_PREFIX);
+    staged.0[BEARER_PREFIX.len()..].copy_from_slice(key.as_bytes());
+    f(staged.0);
 }
 
-/// Whether `name` is an RFC 9110 `token` (one or more `tchar`): the only shape a header field name
-/// (or a query parameter name this plugin presents) may take.
-pub(crate) fn is_header_name_token(name: &[u8]) -> bool {
-    !name.is_empty()
-        && name.iter().all(|b| {
-            b.is_ascii_alphanumeric()
-                || matches!(
-                    b,
-                    b'!' | b'#'
-                        | b'$'
-                        | b'%'
-                        | b'&'
-                        | b'\''
-                        | b'*'
-                        | b'+'
-                        | b'-'
-                        | b'.'
-                        | b'^'
-                        | b'_'
-                        | b'`'
-                        | b'|'
-                        | b'~'
-                )
-        })
+/// Whether `s` is a legal header value: byte for byte the rule `HeaderValue::from_str` applies
+/// (visible ASCII, obs-text and HTAB; no control byte and no DEL). Every byte is judged, with no
+/// early exit, so the rule runs a block of bytes at a time: a credential is short and legal.
+pub(crate) fn is_legal_header_value(s: &str) -> bool {
+    s.bytes().fold(true, |legal, b| {
+        legal & ((b >= 0x20 && b != 0x7F) || b == b'\t')
+    })
 }
 
 /// A staged stack slice, wiped when it drops (also on unwind out of the caller's closure).

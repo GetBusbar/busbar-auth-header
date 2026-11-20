@@ -32,23 +32,23 @@ fn the_schema_matches_the_config_judgement() {
             json!({"style": "api-key", "credential": {"$secret": 2}, "settings": {"header": "x-api-key"}}),
             true,
         ),
-        (json!({"style": "x-goog-api-key", "settings": {}}), true),
         (
             json!({"style": "query-key", "credential": {"$secret": 3}, "settings": {"param": "key"}}),
             true,
         ),
         (
-            json!({"style": "bearer", "settings": {"families": [], "protocol": "http"}}),
+            json!({"style": "bearer", "settings": {"families": [], "protocol": "p"}}),
             true,
         ),
         (
-            json!({"style": "bearer", "settings": {"token_url": false, "scope": 4, "subject": null}}),
-            true,
+            json!({"style": "bearer", "settings": {"token_url": false}}),
+            false,
         ),
         // Refused: no style, an unknown style, an unknown key at either level, a literal credential,
         // a settings key no style reads, and a config that is not an object.
         (json!({}), false),
-        (json!({"style": "sigv4"}), false),
+        (json!({"style": "other"}), false),
+        (json!({"style": "x-goog-api-key"}), false),
         (json!({"style": "bearer", "extra": 1}), false),
         (json!({"style": "bearer", "credential": "sk-live"}), false),
         (
@@ -64,6 +64,6 @@ fn the_schema_matches_the_config_judgement() {
         .unwrap()
         .keys()
     {
-        assert!(style::known_key(key), "schema invented {key}");
+        assert!(opening::known_key(key), "schema invented {key}");
     }
 }

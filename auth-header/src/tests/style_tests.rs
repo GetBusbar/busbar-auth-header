@@ -1,22 +1,37 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! `open_outbound`'s body: every style binds from its settings, and every refusal is 1.5.5's own
-//! words in the `credential:` / `settings:` lines the kernel composes; and `Binding::passthrough`,
-//! the caller-credential mode on this mechanism's own styles rather than a separate style.
+//! `open_binding`: every style binds from its settings, and every refusal is 1.5.5's own words in
+//! the `settings:` lines the kernel composes; and the caller-credential mode on this mechanism's own
+//! styles rather than a separate style.
 
 use super::*;
 
+use crate::cold::diag;
 use crate::test_support::{Bound, Plain};
 
-/// A kept copy of a borrowed note, to compare and to hold past the binding it names.
-impl Note<&str> {
-    pub(crate) fn owned(&self) -> Note {
-        match *self {
-            Note::Header(h) => Note::Header(h.to_string()),
-            Note::Bearer(p) => Note::Bearer(p.to_string()),
-            Note::Family(p, h) => Note::Family(p.to_string(), h.to_string()),
-            Note::Query(q) => Note::Query(q.to_string()),
+/// What a raised diagnostic names, read back from its error number and its line's named values:
+/// the header (a static header, a bearer, a family table), or the query parameter.
+#[derive(Debug, PartialEq, Eq)]
+enum Note {
+    Header(String),
+    Bearer(String),
+    Family(String),
+    Query(String),
+}
+
+impl Note {
+    fn of((number, line): (u16, String)) -> Self {
+        let named = |name: &str| {
+            let (_, value) = line.rsplit_once(name).expect("the line names the value");
+            value.to_string()
+        };
+        match number {
+            diag::CREDENTIAL_INVALID_BYTES => Note::Family(named(" header=")),
+            diag::AUTH_INVALID_HEADER_BYTES => Note::Bearer(named(" header=")),
+            diag::APIKEY_INVALID_BYTES if line.contains(" param=") => Note::Query(named(" param=")),
+            diag::APIKEY_INVALID_BYTES => Note::Header(named(" header=")),
+            other => panic!("an undeclared error number {other}: {line}"),
         }
     }
 }
@@ -25,29 +40,29 @@ fn open(
     style: &str,
     credential: Option<&str>,
     settings: &str,
-) -> (Result<Bound, Vec<Refusal>>, Vec<Note>) {
-    let r = open_binding(style, Some(settings.as_bytes())).map(|binding| Bound {
-        binding,
+) -> (Result<Bound, Refusal>, Vec<Note>) {
+    let r = open_binding(style, Some(settings.as_bytes())).map(|opened| Bound {
+        binding: opened.binding,
         credential: credential.map(str::to_string),
     });
     let notes = r
         .as_ref()
         .ok()
         .and_then(Bound::own_note)
-        .map(|n| n.owned())
+        .map(Note::of)
         .into_iter()
         .collect();
     (r, notes)
 }
 
-fn lines(r: Result<Bound, Vec<Refusal>>) -> Vec<String> {
+fn lines(r: Result<Bound, Refusal>) -> Vec<String> {
     r.expect_err("the binding is refused")
-        .iter()
-        .map(Refusal::line)
+        .lines()
+        .map(str::to_string)
         .collect()
 }
 
-fn own(r: Result<Bound, Vec<Refusal>>) -> Vec<(String, String)> {
+fn own(r: Result<Bound, Refusal>) -> Vec<(String, String)> {
     r.expect("the binding opens").own()
 }
 
@@ -64,20 +79,17 @@ fn the_static_styles_build_their_header_at_open() {
         vec![("api-key".to_string(), "az-1".to_string())]
     );
     assert_eq!(
-        own(open(X_GOOG_API_KEY, Some("g-1"), "").0),
-        vec![("x-goog-api-key".to_string(), "g-1".to_string())]
+        own(open(API_KEY, Some("g-1"), "").0),
+        vec![("api-key".to_string(), "g-1".to_string())]
     );
-    let table = r#"{"header":"x-api-key","families":[{"prefix":"sk-ant-api","header":"x-api-key","trim_start":true},{"prefix":"sk-ant-oat"}],"passthrough":{}}"#;
+    let table = r#"{"header":"x-api-key","families":[{"prefix":"fam-a","header":"x-api-key","trim_start":true},{"prefix":"fam-b"}],"passthrough":{}}"#;
     assert_eq!(
-        own(open(API_KEY, Some(" sk-ant-api03-k"), table).0),
-        vec![("x-api-key".to_string(), "sk-ant-api03-k".to_string())]
+        own(open(API_KEY, Some(" fam-a03-k"), table).0),
+        vec![("x-api-key".to_string(), "fam-a03-k".to_string())]
     );
     assert_eq!(
-        own(open(API_KEY, Some("sk-ant-oat01-k"), table).0),
-        vec![(
-            "authorization".to_string(),
-            "Bearer sk-ant-oat01-k".to_string()
-        )]
+        own(open(API_KEY, Some("fam-b01-k"), table).0),
+        vec![("authorization".to_string(), "Bearer fam-b01-k".to_string())]
     );
 }
 
@@ -93,43 +105,29 @@ fn a_keyless_or_unencodable_credential_presents_nothing() {
     assert!(notes.is_empty());
     let (r, notes) = open(BEARER, Some("sk\r\nx"), "{}");
     assert!(own(r).is_empty());
-    assert_eq!(notes, [Note::Bearer(String::new())]);
+    assert_eq!(notes, [Note::Bearer("authorization".to_string())]);
     let (r, notes) = open(API_KEY, Some("k\u{0}"), "{}");
     assert!(own(r).is_empty());
     assert_eq!(notes, [Note::Header("api-key".to_string())]);
 }
 
-/// The `protocol` setting is the name a bearer's and a credential-family table's note carry (1.5.5's
-/// `protocol=`); a caller's unpresentable credential raises its note per request, an empty one none.
+/// A bearer's and a credential-family table's note name the field the credential would have ridden
+/// in; a caller's unpresentable credential raises its note per request, an empty one none.
 #[test]
-fn a_note_names_the_bound_protocol_and_a_callers_credential_raises_its_own() {
-    let (r, notes) = open(BEARER, Some("sk\r\nx"), r#"{"protocol":"twin-bearer"}"#);
+fn a_note_names_the_field_and_a_callers_credential_raises_its_own() {
+    let (r, notes) = open(BEARER, Some("sk\r\nx"), "{}");
     assert!(own(r).is_empty());
-    assert_eq!(notes, [Note::Bearer("twin-bearer".to_string())]);
-    let families = r#"{"protocol":"twin-fam","families":[{"prefix":"sk-ant-api","header":"x-api-key","trim_start":true},{"prefix":"sk-ant-oat"}],"own":{"header":"x-api-key"}}"#;
-    let (_, notes) = open(API_KEY, Some("sk-ant-oat01-bad\ntoken"), families);
-    assert_eq!(
-        notes,
-        [Note::Family(
-            "twin-fam".to_string(),
-            "authorization".to_string()
-        )]
-    );
+    assert_eq!(notes, [Note::Bearer("authorization".to_string())]);
+    let families = r#"{"families":[{"prefix":"fam-a","header":"x-api-key","trim_start":true},{"prefix":"fam-b"}],"own":{"header":"x-api-key"}}"#;
+    let (_, notes) = open(API_KEY, Some("fam-b01-bad\ntoken"), families);
+    assert_eq!(notes, [Note::Family("authorization".to_string())]);
     let (r, notes) = open(API_KEY, None, families);
     assert!(notes.is_empty());
     let binding = r.expect("the binding opens keyless");
-    assert!(binding
-        .passthrough("sk-ant-api03-bad\nkey")
-        .plain()
-        .is_empty());
+    assert!(binding.passthrough("fam-a03-bad\nkey").plain().is_empty());
     assert_eq!(
-        binding
-            .passthrough_note("sk-ant-api03-bad\nkey")
-            .map(|n| n.owned()),
-        Some(Note::Family(
-            "twin-fam".to_string(),
-            "x-api-key".to_string()
-        ))
+        binding.passthrough_note("fam-a03-bad\nkey").map(Note::of),
+        Some(Note::Family("x-api-key".to_string()))
     );
     assert_eq!(binding.passthrough_note(""), None);
 }
@@ -138,7 +136,7 @@ fn a_note_names_the_bound_protocol_and_a_callers_credential_raises_its_own() {
 /// ([`busbar_contract::abi::auth::STYLE_CALLER_CREDENTIAL`]).
 #[test]
 fn a_style_with_no_own_credential_still_presents_the_callers() {
-    let (r, _) = open(X_GOOG_API_KEY, None, "{}");
+    let (r, _) = open(API_KEY, None, "{}");
     let binding = r.expect("the binding opens keyless");
     assert!(
         binding.own().plain().is_empty(),
@@ -146,7 +144,7 @@ fn a_style_with_no_own_credential_still_presents_the_callers() {
     );
     assert_eq!(
         binding.passthrough("caller-key").plain(),
-        vec![("x-goog-api-key".to_string(), "caller-key".to_string())]
+        vec![("api-key".to_string(), "caller-key".to_string())]
     );
     assert!(
         binding.passthrough("").plain().is_empty(),
@@ -157,14 +155,14 @@ fn a_style_with_no_own_credential_still_presents_the_callers() {
 /// A family table decides the caller's presentation exactly as it decides the operator's own.
 #[test]
 fn passthrough_honours_the_family_table_too() {
-    let table = r#"{"families":[{"prefix":"sk-ant-oat","header":null}],"own":{"header":"x-api-key"},"passthrough":{"header":"x-api-key"}}"#;
+    let table = r#"{"families":[{"prefix":"fam-b","header":null}],"own":{"header":"x-api-key"},"passthrough":{"header":"x-api-key"}}"#;
     let (r, _) = open(API_KEY, None, table);
     let binding = r.expect("the binding opens");
     assert_eq!(
-        binding.passthrough("sk-ant-oat01-xyz").plain(),
+        binding.passthrough("fam-b01-xyz").plain(),
         vec![(
             "authorization".to_string(),
-            "Bearer sk-ant-oat01-xyz".to_string()
+            "Bearer fam-b01-xyz".to_string()
         )],
         "the family wins over the passthrough default"
     );
@@ -198,19 +196,59 @@ fn an_unknown_style_or_malformed_settings_is_refused() {
         lines(open("kerberos", Some("k"), "{}").0),
         ["settings: outbound auth style `kerberos` is not served by this plugin"]
     );
+    for other in ["[1]", r#""x""#, "7", "true", "null"] {
+        assert_eq!(
+            lines(open(BEARER, Some("k"), other).0),
+            ["settings: outbound auth settings must be a JSON object"],
+            "{other}"
+        );
+    }
+    for broken in ["{", r#"{"own":"#, r#"{"own":}"#] {
+        assert_eq!(
+            lines(open(BEARER, Some("k"), broken).0),
+            ["settings: outbound auth settings are not JSON: it is not well-formed JSON (the decoder's text is withheld)"],
+            "{broken}"
+        );
+    }
+    // A repeated key keeps its last value; unknown keys are listed in sorted order.
     assert_eq!(
-        lines(open(BEARER, Some("k"), "[1]").0),
-        ["settings: outbound auth settings must be a JSON object"]
+        own(open(
+            API_KEY,
+            Some("k"),
+            r#"{"header":"x-first","header":"x-last"}"#
+        )
+        .0),
+        vec![("x-last".to_string(), "k".to_string())]
+    );
+    assert_eq!(
+        lines(open(BEARER, Some("k"), r#"{"zeta":1,"alpha":2,"zeta":3}"#).0),
+        [
+            "settings: unknown key `alpha`",
+            "settings: unknown key `zeta`"
+        ]
+    );
+    // A value of the wrong type names its key and never the value.
+    assert_eq!(
+        lines(open(API_KEY, Some("k"), r#"{"own":"sk-pasted-secret"}"#).0),
+        ["settings: outbound auth setting `own` is invalid: a field is missing or has the wrong type (the decoder's text is withheld)"]
+    );
+    assert_eq!(
+        lines(open(API_KEY, Some("k"), r#"{"own":{"heder":"x"}}"#).0),
+        ["settings: outbound auth setting `own` is invalid: unknown field `heder`, expected `header` or `trim_start`"]
+    );
+    assert_eq!(
+        lines(open(API_KEY, Some("k"), r#"{"families":[{"header":"x"}]}"#).0),
+        ["settings: outbound auth setting `families` is invalid: missing field `prefix`"]
     );
     assert_eq!(
         lines(open("sigv4", Some("k"), "{}").0),
         ["settings: outbound auth style `sigv4` is not served by this plugin"],
-        "sigv4 is a different mechanism, busbar-auth-sigv4"
+        "a signature is not a header presentation"
     );
     assert_eq!(
         lines(open("jwt-bearer", Some("k"), "{}").0),
         ["settings: outbound auth style `jwt-bearer` is not served by this plugin"],
-        "jwt-bearer is a different mechanism, busbar-auth-oauth"
+        "a minted token is not a header presentation"
     );
 }
 
@@ -232,7 +270,7 @@ fn the_query_style_presents_a_query_parameter() {
         named.own().plain(),
         &[("api_key".to_string(), "gem-1".to_string())]
     );
-    for style in [BEARER, API_KEY, X_GOOG_API_KEY] {
+    for style in [BEARER, API_KEY] {
         assert!(
             !open(style, Some("k"), "{}").0.expect("opens").query(),
             "{style}"
@@ -254,7 +292,7 @@ fn binding_debug_does_not_reveal_its_sealed_credential() {
 }
 
 /// A SETTINGS-SUPPLIED HEADER NAME IS AN RFC 9110 TOKEN, or the binding is refused at open, naming
-/// the setting: the host checks a plane's fields only, so a name the settings carry is this
+/// the setting: a name the settings carry is this
 /// plugin's to judge.
 #[test]
 fn a_header_name_that_is_no_token_is_refused_at_open() {
@@ -318,7 +356,7 @@ fn an_unpresentable_query_credential_is_noted_by_its_parameter() {
 fn a_settings_value_is_never_quoted_in_a_refusal() {
     for settings in [
         r#"{"own":"sk-pasted-secret"}"#,
-        r#"{"protocol":["sk-pasted-secret"]}"#,
+        r#"{"header":["sk-pasted-secret"]}"#,
         r#"{"families":[{"prefix":"sk-pasted-secret","header":7}]}"#,
         r#"{"own": sk-pasted-secret}"#,
     ] {
@@ -332,8 +370,8 @@ fn a_settings_value_is_never_quoted_in_a_refusal() {
 }
 
 /// AN UNKNOWN PER-STYLE KEY IS REFUSED BY NAME (AUTH-STANDARD S2): a typo'd optional key must not
-/// silently fall back to its default. Every dialect's parameter set and the provider keys the
-/// kernel hands every style (`token_url`, `token_uri`, `scope`, `subject`) still open.
+/// silently fall back to its default. Every full parameter set opens; a key forwarded from another
+/// configuration (`token_url`, `token_uri`, `scope`, `subject`) is refused like any other.
 #[test]
 fn an_unknown_settings_key_is_refused_by_name() {
     assert_eq!(
@@ -351,31 +389,67 @@ fn an_unknown_settings_key_is_refused_by_name() {
         lines(open(QUERY_KEY, Some("k"), r#"{"header":"x"}"#).0),
         ["settings: unknown key `header`"]
     );
-    let dialects = [
+    let full = [
         (
             API_KEY,
-            r#"{"header":"x-api-key","families":[{"prefix":"sk-ant-api","header":"x-api-key","trim_start":true},{"prefix":"sk-ant-oat"}],"own":{"header":"x-api-key"},"passthrough":{},"protocol":"anthropic"}"#,
+            r#"{"header":"x-api-key","families":[{"prefix":"fam-a","header":"x-api-key","trim_start":true},{"prefix":"fam-b"}],"own":{"header":"x-api-key"},"passthrough":{}}"#,
         ),
+        (BEARER, r#"{"families":[],"own":{},"passthrough":{}}"#),
         (
-            BEARER,
-            r#"{"families":[],"own":{},"passthrough":{},"protocol":"openai"}"#,
-        ),
-        (
-            X_GOOG_API_KEY,
-            r#"{"families":[],"own":{"header":"x-goog-api-key"},"passthrough":{"header":"x-goog-api-key"},"protocol":"gemini"}"#,
+            API_KEY,
+            r#"{"families":[],"own":{"header":"x-other-key"},"passthrough":{"header":"x-other-key"}}"#,
         ),
         (QUERY_KEY, r#"{"param":"key"}"#),
     ];
-    for (style, settings) in dialects {
+    for (style, settings) in full {
         assert!(
             open(style, Some("k"), settings).0.is_ok(),
             "{style} {settings}"
         );
     }
-    for style in [BEARER, API_KEY, X_GOOG_API_KEY, QUERY_KEY] {
-        let provider = r#"{"token_url":"https://t.example/","token_uri":"https://u.example/","scope":"s","subject":"x"}"#;
-        assert!(open(style, Some("k"), provider).0.is_ok(), "{style}");
+    // A key another configuration once forwarded into every style is no setting here.
+    for style in [BEARER, API_KEY, QUERY_KEY] {
+        let forwarded = r#"{"token_url":"https://t.example/","token_uri":"https://u.example/","scope":"s","subject":"x"}"#;
+        assert_eq!(
+            lines(open(style, Some("k"), forwarded).0),
+            [
+                "settings: unknown key `scope`",
+                "settings: unknown key `subject`",
+                "settings: unknown key `token_uri`",
+                "settings: unknown key `token_url`",
+            ],
+            "{style}"
+        );
     }
+}
+
+/// A 1.5.5 bag's `protocol` is dropped whatever its value, before the settings are judged: the
+/// binding opens, the key is named in `dropped`, and the canonical settings hold every other value
+/// as written.
+#[test]
+fn a_legacy_protocol_is_dropped_and_the_settings_are_settled() {
+    for (style, settings, canonical) in [
+        (BEARER, r#"{"protocol":"p"}"#, "{}"),
+        (BEARER, r#"{"protocol":null}"#, "{}"),
+        (BEARER, r#"{"protocol":["x\ny"]}"#, "{}"),
+        (
+            API_KEY,
+            r#"{"header":"x-api-key","protocol":"p","own":{"header":"x-own"}}"#,
+            r#"{"header":"x-api-key","own":{"header":"x-own"}}"#,
+        ),
+    ] {
+        let opened = open_binding(style, Some(settings.as_bytes())).expect("opens");
+        assert_eq!(opened.dropped, ["protocol"], "{settings}");
+        assert_eq!(opened.settled.as_deref(), Some(canonical), "{settings}");
+    }
+    let opened = open_binding(API_KEY, Some(br#"{"header":"x-api-key"}"#)).expect("opens");
+    assert!(opened.dropped.is_empty());
+    assert_eq!(opened.settled, None, "a canonical bag is a fixed point");
+    // Every other key is still judged after the drop.
+    assert_eq!(
+        lines(open(BEARER, Some("k"), r#"{"protocol":"p","heder":"x"}"#).0),
+        ["settings: unknown key `heder`"]
+    );
 }
 
 #[test]
@@ -389,13 +463,6 @@ fn a_nonblank_credential_keeps_its_bytes_unless_its_raw_trim_is_selected() {
             "authorization",
             "Bearer  \t sk-1 \t ",
             "Bearer \t sk-1  ",
-        ),
-        (
-            X_GOOG_API_KEY,
-            "{}",
-            "x-goog-api-key",
-            " \t sk-1 \t ",
-            "\t sk-1  ",
         ),
         (QUERY_KEY, "{}", "key", " \t sk-1 \t ", "\t sk-1  "),
         (
@@ -436,7 +503,7 @@ fn a_nonblank_credential_keeps_its_bytes_unless_its_raw_trim_is_selected() {
 /// prefix test), so it is refused by name at open rather than left a silently dead row.
 #[test]
 fn a_family_prefix_with_leading_whitespace_is_refused_by_name() {
-    for prefix in [" sk-ant-", "\\tsk-ant-", "\u{00a0}sk-ant-"] {
+    for prefix in [" fam-", "\\tfam-", "\u{00a0}fam-"] {
         let settings = format!(r#"{{"families":[{{"prefix":"{prefix}","header":"x-api-key"}}]}}"#);
         assert_eq!(
             lines(open(BEARER, Some("k"), &settings).0),
@@ -446,17 +513,11 @@ fn a_family_prefix_with_leading_whitespace_is_refused_by_name() {
     }
 }
 
-/// F2: a present-but-blank top-level `header` / `param` / `protocol` is refused by name like the
+/// F2: a present-but-blank top-level `header` / `param` is refused by name like the
 /// nested ones; absent (or null) keeps the default.
 #[test]
 fn a_blank_top_level_string_setting_is_refused_by_name() {
-    for (style, key) in [
-        (API_KEY, "header"),
-        (X_GOOG_API_KEY, "header"),
-        (QUERY_KEY, "param"),
-        (BEARER, "protocol"),
-        (API_KEY, "protocol"),
-    ] {
+    for (style, key) in [(API_KEY, "header"), (QUERY_KEY, "param")] {
         for blank in ["", "  ", "\\t"] {
             let settings = format!(r#"{{"{key}":"{blank}"}}"#);
             assert_eq!(
@@ -485,7 +546,7 @@ fn a_blank_family_prefix_is_refused_by_name() {
 }
 
 #[test]
-fn param_and_protocol_are_validated() {
+fn param_is_validated() {
     for bad in [
         "a b",
         "a=b",
@@ -510,17 +571,6 @@ fn param_and_protocol_are_validated() {
             "{settings}"
         );
     }
-    for bad in ["a\\nb", "a\\r\\nb", "a\\u0000b", "a\\u001bb", "a\\u007fb"] {
-        let settings = format!(r#"{{"protocol":"{bad}"}}"#);
-        assert_eq!(
-            lines(open(BEARER, Some("k"), &settings).0),
-            ["settings: outbound auth setting `protocol` has a control character"],
-            "{settings}"
-        );
-    }
-    assert!(open(BEARER, Some("k"), r#"{"protocol":"open ai-1"}"#)
-        .0
-        .is_ok());
 }
 
 #[test]
@@ -538,7 +588,6 @@ fn framing_and_routing_fields_are_not_credential_carriers_in_any_presentation() 
     ] {
         for (style, settings) in [
             (API_KEY, sonic_rs::json!({"header":name})),
-            (X_GOOG_API_KEY, sonic_rs::json!({"header":name})),
             (BEARER, sonic_rs::json!({"own":{"header":name}})),
             (BEARER, sonic_rs::json!({"passthrough":{"header":name}})),
             (
@@ -617,7 +666,7 @@ fn malformed_nested_settings_are_refused_without_echoing_values_and_null_default
         sonic_rs::json!({"families":[{"prefix":"sk-","unknown":"SETTINGS-CANARY"}]}),
         sonic_rs::json!({"families":[{"prefix":17}]}),
         sonic_rs::json!({"own":{"header":"x-key","unknown":"SETTINGS-CANARY"}}),
-        sonic_rs::json!({"protocol":"SETTINGS-CANARY\nINJECT"}),
+        sonic_rs::json!({"token_url":"SETTINGS-CANARY"}),
     ] {
         let errors = lines(open(BEARER, Some("CREDENTIAL-CANARY"), &settings.to_string()).0);
         assert!(!errors.is_empty());
@@ -629,11 +678,11 @@ fn malformed_nested_settings_are_refused_without_echoing_values_and_null_default
             "{errors:?}"
         );
     }
-    for style in [BEARER, API_KEY, X_GOOG_API_KEY, QUERY_KEY] {
+    for style in [BEARER, API_KEY, QUERY_KEY] {
         let settings = if style == QUERY_KEY {
             r#"{"param":null}"#
         } else {
-            r#"{"families":null,"own":null,"passthrough":null,"protocol":null}"#
+            r#"{"families":null,"own":null,"passthrough":null}"#
         };
         assert!(open(style, Some("key"), settings).0.is_ok());
     }
@@ -657,7 +706,7 @@ fn a_trim_start_with_no_header_is_refused_by_name() {
             "own",
         ),
         (
-            X_GOOG_API_KEY,
+            API_KEY,
             r#"{"families":[{"prefix":"sk-","header":"x-key"},{"prefix":"tok-","trim_start":true}]}"#,
             "families[1]",
         ),
@@ -696,14 +745,14 @@ fn a_trim_start_with_no_header_is_refused_by_name() {
 fn a_callers_unpresentable_credential_is_noted_by_its_passthrough_presentation() {
     let query = open(QUERY_KEY, None, "{}").0.expect("opens");
     assert_eq!(
-        query.passthrough_note("bad\nkey").map(|n| n.owned()),
+        query.passthrough_note("bad\nkey").map(Note::of),
         Some(Note::Query(QUERY_KEY_DEFAULT_PARAM.to_string()))
     );
     let named = open(QUERY_KEY, None, r#"{"param":"api_key"}"#)
         .0
         .expect("opens");
     assert_eq!(
-        named.passthrough_note("bad\nkey").map(|n| n.owned()),
+        named.passthrough_note("bad\nkey").map(Note::of),
         Some(Note::Query("api_key".to_string()))
     );
     let split = open(
@@ -714,29 +763,11 @@ fn a_callers_unpresentable_credential_is_noted_by_its_passthrough_presentation()
     .0
     .expect("opens");
     assert_eq!(
-        split.own_note().map(|n| n.owned()),
+        split.own_note().map(Note::of),
         Some(Note::Header("x-own".to_string()))
     );
     assert_eq!(
-        split.passthrough_note("bad\ncaller").map(|n| n.owned()),
+        split.passthrough_note("bad\ncaller").map(Note::of),
         Some(Note::Header("x-caller".to_string()))
-    );
-}
-
-/// A note names the field it omits: a bearer's is `authorization`, never an empty name.
-#[test]
-fn a_bearer_note_names_the_authorization_header() {
-    assert_eq!(
-        Note::Bearer("openai".to_string()).names(),
-        ("authorization", "openai")
-    );
-    assert_eq!(
-        Note::Header("x-api-key".to_string()).names(),
-        ("x-api-key", "")
-    );
-    assert_eq!(Note::Query("key".to_string()).names(), ("key", ""));
-    assert_eq!(
-        Note::Family("p".to_string(), "x-k".to_string()).names(),
-        ("x-k", "p")
     );
 }

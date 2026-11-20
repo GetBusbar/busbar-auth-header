@@ -7,41 +7,23 @@
 //! holds no secret, no cache and no waker. A header binding never mints and never waits on anything
 //! but that one read.
 
-use std::fmt;
-use std::sync::Arc;
-
 use busbar_plugin_abi::fail::{refused, Fail};
 use busbar_plugin_abi::host::Host;
 use busbar_plugin_abi::need::{self, ChainBytes, SecretHandle};
 use busbar_plugin_abi::plugin::{Describe, Endpoints, Open};
-use busbar_plugin_abi::records::{Full, Records, Reply, Writer};
-use busbar_plugin_abi::secure::SecureVec;
+use busbar_plugin_abi::records::{
+    record_size, settled, FactRec, Full, Out, PairRec, Records, Reply, Writer,
+};
 use busbar_plugin_abi::{auth, Auth};
 use serde::Deserialize;
 
-use crate::style::{self, Binding, Cause, NoteLine, Refusal};
+use crate::cold::Cause;
+use crate::opening;
+use crate::present::{self, Binding, Mode, Presentation, Presented};
 
-/// The four styles this plugin implements: the core vocabulary's `bearer` and `api-key`, plus
-/// `x-goog-api-key` and `query-key`.
-pub(crate) const STYLES: [&str; 4] = [
-    style::BEARER,
-    style::API_KEY,
-    style::X_GOOG_API_KEY,
-    style::QUERY_KEY,
-];
-
-/// The error numbers this plugin states (PLUGIN-ERROR-CODES, `Describe::errors`), each the number
-/// of a `docs/diagnostics.json` row. 4013 and 7087 were core's retired numbers, raised by this
-/// plugin before 1.6.0; it now takes its own (4032, 4033) beside its 4030.
-pub(crate) mod diag {
-    /// A credential-family table's credential omitted for invalid bytes.
-    pub const CREDENTIAL_INVALID_BYTES: u16 = 4030;
-    /// A static header, or a query parameter ([`crate::style::Note::Query`]), omitted for invalid bytes
-    /// (the named value, `header=` or `param=`, tells the two apart).
-    pub const APIKEY_INVALID_BYTES: u16 = 4032;
-    /// A bearer omitted for invalid bytes.
-    pub const AUTH_INVALID_HEADER_BYTES: u16 = 4033;
-}
+/// The three styles this plugin implements: the core vocabulary's `bearer` and `api-key`, plus
+/// `query-key`.
+pub(crate) const STYLES: [&str; 3] = [present::BEARER, present::API_KEY, present::QUERY_KEY];
 
 /// The instance's config as core bound it: the style, the credential's secret handle (absent for a
 /// binding that only forwards the caller's credential) and the style's settings. Unknown keys are
@@ -64,40 +46,6 @@ struct Config<'a> {
 struct SecretRef {
     #[serde(rename = "$secret")]
     n: u32,
-}
-
-/// The refusals' lines, one per line, as the REFUSED R_CONFIG text names the fields.
-struct Lines<'a>(&'a [Refusal]);
-
-impl fmt::Display for Lines<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        for (i, refusal) in self.0.iter().enumerate() {
-            if i > 0 {
-                f.write_str("\n")?;
-            }
-            write!(f, "{refusal}")?;
-        }
-        Ok(())
-    }
-}
-
-/// One diagnostic to log: its declared error number and its text, the binding's line worded at
-/// open (shared, not composed per request).
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) struct Raised {
-    /// The error number (`diag::*`).
-    pub number: u16,
-    /// The line, naming the field and protocol and never a credential byte.
-    pub text: Arc<str>,
-}
-
-impl Raised {
-    fn of(line: &NoteLine) -> Self {
-        Self {
-            number: line.number,
-            text: Arc::clone(&line.text),
-        }
-    }
 }
 
 /// Where the credential to present comes from on one call.
@@ -132,177 +80,162 @@ fn caller_token<'a>(header: &str, value: &'a [u8]) -> &'a [u8] {
     value
 }
 
-/// `raw` with each invalid sequence replaced by U+FFFD, built at its exact size and wiped on drop:
-/// the text a caller's unpresentable credential is judged on (its family prefix, whether it is
-/// blank), never shown.
-fn lossy(raw: &[u8]) -> SecureVec {
-    let size: usize = raw
-        .utf8_chunks()
-        .map(|chunk| chunk.valid().len() + if chunk.invalid().is_empty() { 0 } else { 3 })
-        .sum();
-    let mut text = SecureVec::zeroed(size);
-    let mut at = 0;
-    for chunk in raw.utf8_chunks() {
-        let end = at + chunk.valid().len();
-        text[at..end].copy_from_slice(chunk.valid().as_bytes());
-        at = end;
-        if !chunk.invalid().is_empty() {
-            let replacement = "\u{FFFD}".as_bytes();
-            text[at..at + replacement.len()].copy_from_slice(replacement);
-            at += replacement.len();
+/// One call's answer, and the presentation that could not present the credential (with why), if
+/// any: the caller logs its diagnostic.
+pub(crate) type Answer<'a> = (Reply, Option<(&'a Presentation, Cause)>);
+
+/// The reply for one call, in one allocation of exactly its size: `field` (`(tag, name, value)`) if
+/// the credential presents one, then `FACT(F_CACHE_S) = 0`. Every style here is
+/// `STYLE_PER_REQUEST`, so core never caches the value and ignores the fact; the answer still
+/// states it.
+fn reply_of(field: Option<(u16, &str, &[u8])>) -> Result<Reply, Full> {
+    let pair = match field {
+        Some((_, name, value)) => {
+            record_size(size_of::<PairRec>() + name.len() + value.len()).ok_or(Full)?
         }
-    }
-    text
-}
-
-/// One field of the answer: a header (`SET_HEADER`) or, for `query-key`, a query parameter
-/// (`SET_QUERY`).
-fn put_field(w: &mut impl Writer, query: bool, name: &str, value: &[u8]) -> Result<(), Full> {
-    let tag = if query {
-        auth::tag::SET_QUERY
-    } else {
-        auth::tag::SET_HEADER
+        None => 0,
     };
-    w.put_pair(tag, name, value)
+    let fact = record_size(size_of::<FactRec>()).ok_or(Full)?;
+    let mut reply = Reply::with_capacity(pair + fact);
+    if let Some((tag, name, value)) = field {
+        reply.put_pair(tag, name, value)?;
+    }
+    reply.put_fact(auth::F_CACHE_S, 0)?;
+    Ok(reply)
 }
 
-/// The whole `outbound` answer for one call, over any record writer: the field the credential
-/// presents (none for a keyless binding, a blank credential or one no header value may carry), then
-/// `FACT(F_CACHE_S) = 0`. Every style here is `STYLE_PER_REQUEST`, so core never caches the value
-/// and ignores the fact; the answer still states it. The raised diagnostic, if any, is for the
-/// caller to log.
+/// The whole `outbound` answer for one call: the field the credential presents (none for a keyless
+/// binding, a blank credential or one no header value may carry), a header (`SET_HEADER`) or, for
+/// `query-key`, a query parameter (`SET_QUERY`).
 ///
 /// # Errors
 ///
-/// REFUSED R_CONFIG for an own credential that is not UTF-8; `Full` converted when the writer is
-/// full.
-pub(crate) fn answer(
-    binding: &Binding,
-    source: Source<'_>,
-    w: &mut impl Writer,
-) -> Result<Option<Raised>, Fail> {
-    let query = binding.query();
-    let mut written: Result<(), Full> = Ok(());
-    let mut diagnostic = None;
-    match source {
+/// REFUSED R_CONFIG for an own credential that is not UTF-8; `Full` converted when the answer
+/// passes the reply's limit.
+pub(crate) fn answer<'a>(binding: &'a Binding, source: Source<'_>) -> Result<Answer<'a>, Fail> {
+    let (credential, mode) = match source {
         Source::Own(bytes) => {
             let credential = std::str::from_utf8(bytes).map_err(|_| {
-                Fail::refused_because(
-                    refused::R_CONFIG,
-                    Refusal::Credential("the credential is not UTF-8".into()).line(),
-                )
+                Fail::refused_because(refused::R_CONFIG, "credential: the credential is not UTF-8")
             })?;
-            let presented = binding.present_own(credential, |field, bytes| {
-                written = put_field(w, query, field, bytes);
-            });
-            if !presented {
-                diagnostic = binding
-                    .own_line(credential, Cause::InvalidByte)
-                    .map(Raised::of);
-            }
+            (credential, Mode::Own)
         }
         Source::Caller { header, value } => {
             let token = caller_token(header, value);
             match std::str::from_utf8(token) {
-                Ok(credential) => {
-                    let presented = binding.present_passthrough(credential, |field, bytes| {
-                        written = put_field(w, query, field, bytes);
-                    });
-                    if !presented {
-                        diagnostic = binding
-                            .passthrough_line(credential, Cause::InvalidByte)
-                            .map(Raised::of);
-                    }
-                }
+                Ok(credential) => (credential, Mode::Passthrough),
                 Err(_) => {
-                    let text = lossy(token);
-                    let credential = std::str::from_utf8(&text).unwrap_or_default();
-                    diagnostic = binding
-                        .passthrough_line(credential, Cause::NotUtf8)
-                        .map(Raised::of);
+                    // Its valid lead selects the family row, as its whole text would: no copy of
+                    // the credential is made to word a diagnostic.
+                    let lead = token.utf8_chunks().next().map_or("", |chunk| chunk.valid());
+                    let presentation = binding.presentation(lead, Mode::Passthrough);
+                    return Ok((reply_of(None)?, Some((presentation, Cause::NotUtf8))));
                 }
             }
         }
-    }
-    written?;
-    w.put_fact(auth::F_CACHE_S, 0)?;
-    Ok(diagnostic)
+    };
+    let tag = if binding.query {
+        auth::tag::SET_QUERY
+    } else {
+        auth::tag::SET_HEADER
+    };
+    let mut written = None;
+    let presented = binding.present(credential, mode, |name, value| {
+        written = Some(reply_of(Some((tag, name, value))));
+    });
+    let reply = match written {
+        Some(written) => written?,
+        None => reply_of(None)?,
+    };
+    let raised = match presented {
+        Presented::Unpresentable(presentation) => Some((presentation, Cause::InvalidByte)),
+        Presented::Sent | Presented::Absent => None,
+    };
+    Ok((reply, raised))
 }
 
-/// The refusal text of a config that is not the `{style, credential, settings}` shape: serde's words
-/// for a missing or unknown key (they name a key, never a value), else the class only.
-fn config_refusal(e: &sonic_rs::Error) -> Fail {
-    Fail::refused_format(
-        refused::R_CONFIG,
-        format_args!("config: {}", crate::opening::data_words(e)),
-    )
-}
-
-/// One plugin instance: one bound style and the credential's handle.
+/// One plugin instance: one bound style and the credential's handle, and, when `open` converted a
+/// 1.5.5 bag, the canonical config `settled` hands back.
 #[derive(Debug)]
 pub struct Header {
     pub(crate) binding: Binding,
     secret: Option<SecretHandle>,
+    /// The 1.5.5 settings keys the conversion dropped (reported once, on `open`).
+    dropped: Vec<&'static str>,
+    /// The canonical config, when the conversion dropped anything.
+    canonical: Option<String>,
 }
 
 impl Header {
     /// Judge a config and build the instance. The same judgement serves `check` (DRY_RUN) and
-    /// `open`; there is no I/O in it and no older shape to convert (a 1.5.5 provider's `auth:`
-    /// block became one `{style, credential, settings}` instance in core's config load, §12.10).
+    /// `open`; there is no I/O in it. The one older shape it converts is a 1.5.5 settings bag
+    /// holding `protocol` ([`opening::LEGACY_KEYS`]): the key is dropped and the canonical config
+    /// kept for `settled`.
+    ///
+    /// # Errors
+    ///
+    /// REFUSED R_CONFIG: for a config that is not the `{style, credential, settings}` shape,
+    /// serde's words for a missing or unknown key (they name a key, never a value), else the class
+    /// only; for settings the style refuses, their `settings:` lines.
     pub(crate) fn from_config(bytes: &[u8]) -> Result<Self, Fail> {
-        let config: Config<'_> = sonic_rs::from_slice(bytes).map_err(|e| config_refusal(&e))?;
+        let config: Config<'_> = sonic_rs::from_slice(bytes).map_err(|e| {
+            Fail::refused_format(
+                refused::R_CONFIG,
+                format_args!("config: {}", opening::data_words(&e)),
+            )
+        })?;
         let settings = config
             .settings
             .as_ref()
             .map(|value| value.as_raw_str().as_bytes());
-        let binding =
-            crate::opening::open_binding(&config.style, settings).map_err(|refusals| {
-                Fail::refused_format(refused::R_CONFIG, format_args!("{}", Lines(&refusals)))
-            })?;
+        let opened = opening::open_binding(&config.style, settings)
+            .map_err(|lines| Fail::refused_because(refused::R_CONFIG, lines))?;
+        let canonical = match &opened.settled {
+            Some(settings) => Some(
+                opening::canonical_config(
+                    &config.style,
+                    config.credential.as_ref().map(|c| c.n),
+                    settings,
+                )
+                .map_err(|line| Fail::refused_because(refused::R_CONFIG, line))?,
+            ),
+            None => None,
+        };
         Ok(Self {
-            binding,
+            binding: opened.binding,
             secret: config.credential.map(|c| SecretHandle(c.n)),
+            dropped: opened.dropped,
+            canonical,
         })
     }
 
-    /// Log what an answer raised, in this call's log.
-    fn raise(h: &Host, raised: Option<Raised>) {
-        if let Some(raised) = raised {
-            crate::cold::diag(h, raised.number, &raised.text);
-        }
-    }
-
-    /// The call's lent caller credential, if core lent one: present it at once (it needs no Need),
-    /// else `None`.
-    fn passthrough(&self, h: &Host, req: &[u8]) -> Option<Result<Reply, Fail>> {
-        for next in Records::new(req) {
-            let rec = match next {
-                Ok(rec) => rec,
-                Err(e) => return Some(Err(Fail::from(e))),
-            };
-            if rec.tag != auth::tag::O_CALLER_CRED {
-                continue;
+    /// The answer for the caller credential core lent with the call (`O_CALLER_CRED`), if it lent
+    /// one: it needs no Need.
+    fn lent(&self, req: &[u8]) -> Option<Result<Answer<'_>, Fail>> {
+        Records::new(req).find_map(|rec| match rec {
+            Err(e) => Some(Err(Fail::from(e))),
+            Ok(rec) if rec.tag == auth::tag::O_CALLER_CRED => {
+                Some(rec.pair().map_err(Fail::from).and_then(|(header, value)| {
+                    answer(&self.binding, Source::Caller { header, value })
+                }))
             }
-            return Some(match rec.pair() {
-                Ok((header, value)) => {
-                    let mut reply = Reply::new();
-                    answer(&self.binding, Source::Caller { header, value }, &mut reply).map(
-                        |raised| {
-                            Self::raise(h, raised);
-                            reply
-                        },
-                    )
-                }
-                Err(e) => Err(Fail::from(e)),
-            });
-        }
-        None
+            Ok(_) => None,
+        })
     }
 }
 
 impl Open for Header {
-    async fn open(_h: &'static Host, config: ChainBytes) -> Result<Self, Fail> {
-        config.with(Self::from_config)
+    async fn open(h: &'static Host, config: ChainBytes) -> Result<Self, Fail> {
+        let header = config.with(Self::from_config)?;
+        opening::report_dropped(h, &header.dropped);
+        Ok(header)
+    }
+
+    fn settled(&self, w: &mut Out<'_>) -> Result<(), Full> {
+        match &self.canonical {
+            Some(config) => settled::config(w, config.as_bytes()),
+            None => Ok(()),
+        }
     }
 
     /// Judge the config only. This plugin names no endpoint: it never opens or fetches anything.
@@ -327,44 +260,28 @@ impl Open for Header {
 /// style word, written by the describe as two parts with no assembled copy. Every style here is
 /// bound to one request's header, read per call through custody, so core never caches or shares it
 /// (`STYLE_PER_REQUEST`).
-fn style_parts(style: &str) -> [&[u8]; 2] {
+pub(crate) fn style_parts(style: &str) -> [&[u8]; 2] {
     const MASK: [u8; 8] = auth::STYLE_PER_REQUEST.to_le_bytes();
     [&MASK, style.as_bytes()]
-}
-
-/// The `D_STYLE_FLAGS` body `style_parts` writes, as one record body (the tests read it back).
-#[cfg(test)]
-pub(crate) fn style_flags(style: &str) -> Vec<u8> {
-    let mut out = Reply::new();
-    out.put_parts(auth::tag::D_STYLE_FLAGS, &style_parts(style))
-        .expect("style fits");
-    Records::new(out.as_bytes())
-        .next()
-        .expect("one record")
-        .expect("a well-formed record")
-        .body
-        .to_vec()
 }
 
 impl Auth for Header {
     /// The one per-request call, both credential modes. A caller's credential lent with the call
     /// is presented as it came; otherwise the own credential is read through custody and
-    /// presented. A credential that cannot be presented raises its note on each request.
+    /// presented. A credential that cannot be presented raises its diagnostic on each request.
     async fn outbound(&self, h: &'static Host, req: ChainBytes) -> Result<Reply, Fail> {
-        if let Some(lent) = req.with(|bytes| self.passthrough(h, bytes)) {
-            return lent;
-        }
-        let mut reply = Reply::new();
-        match self.secret {
-            None => {
-                answer(&self.binding, Source::Own(&[]), &mut reply)?;
-            }
-            Some(handle) => {
-                let secret = need::need::secret(handle).await.map_err(Fail::from)?;
-                let bytes: &[u8] = &secret;
-                let raised = answer(&self.binding, Source::Own(bytes), &mut reply)?;
-                Self::raise(h, raised);
-            }
+        let (reply, raised) = match req.with(|bytes| self.lent(bytes)) {
+            Some(lent) => lent?,
+            None => match self.secret {
+                None => answer(&self.binding, Source::Own(&[]))?,
+                Some(handle) => {
+                    let secret = need::need::secret(handle).await?;
+                    answer(&self.binding, Source::Own(&secret))?
+                }
+            },
+        };
+        if let Some((presentation, cause)) = raised {
+            crate::cold::raise(h, &self.binding, presentation, cause);
         }
         Ok(reply)
     }
@@ -373,3 +290,7 @@ impl Auth for Header {
 #[cfg(test)]
 #[path = "tests/instance_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "tests/kind_only_tests.rs"]
+mod kind_only_tests;
