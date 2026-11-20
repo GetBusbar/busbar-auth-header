@@ -8,18 +8,25 @@
 
 use super::*;
 
-use busbar_plugin_abi::records::{tag, FactRec};
+use busbar_plugin_abi::records::tag;
 
-#[test]
-fn lossy_caller_text_uses_shared_byte_custody() {
-    for raw in [
-        &b"sk-\xff\xfe\xe2\x82x"[..],
-        b"\xf0\x9f\x92",
-        b"\xffvalid\xff",
-    ] {
-        let text: busbar_plugin_abi::secure::SecureVec = lossy(raw);
-        assert_eq!(text.as_slice(), String::from_utf8_lossy(raw).as_bytes());
-    }
+use crate::cold::diag;
+use crate::present as style;
+
+/// A raised diagnostic, worded: its error number and its line.
+#[derive(Debug)]
+struct Raised {
+    number: u16,
+    text: String,
+}
+
+/// One answer, decoded, and the diagnostic it raised, worded as the call logs it.
+fn worded(h: &Header, (reply, raised): Answer<'_>) -> (Decoded, Option<Raised>) {
+    let raised = raised.map(|(presentation, cause)| {
+        let (number, text) = crate::cold::line(&h.binding, presentation, cause);
+        Raised { number, text }
+    });
+    (decode(&reply), raised)
 }
 
 /// One answer, decoded: the fields it presented as `(tag, name, value)` and its facts.
@@ -67,23 +74,46 @@ fn refusal(config: &str) -> (u32, String) {
 }
 
 fn own(h: &Header, credential: &[u8]) -> Result<(Decoded, Option<Raised>), Fail> {
-    let mut reply = Reply::new();
-    let raised = answer(&h.binding, Source::Own(credential), &mut reply)?;
-    Ok((decode(&reply), raised))
+    answer(&h.binding, Source::Own(credential)).map(|answered| worded(h, answered))
 }
 
 fn lent(h: &Header, name: &str, value: &[u8]) -> (Decoded, Option<Raised>) {
-    let mut reply = Reply::new();
-    let raised = answer(
-        &h.binding,
-        Source::Caller {
-            header: name,
-            value,
-        },
-        &mut reply,
+    let source = Source::Caller {
+        header: name,
+        value,
+    };
+    worded(
+        h,
+        answer(&h.binding, source).expect("a lent credential is answered"),
     )
-    .expect("a lent credential is answered");
-    (decode(&reply), raised)
+}
+
+/// The size the reply is allocated at is the size of the records it then holds, whatever the
+/// credential's length: it never grows and holds no spare room.
+#[test]
+fn the_reply_is_sized_for_exactly_its_records() {
+    for credential in ["", "sk-1", &"k".repeat(200), &"j".repeat(4000)] {
+        for (name, settings) in [(style::BEARER, "{}"), (style::API_KEY, "{}")] {
+            let (reply, _) = answer(
+                &header(name, settings).binding,
+                Source::Own(credential.as_bytes()),
+            )
+            .unwrap();
+            let fact = record_size(size_of::<FactRec>()).unwrap();
+            let field = if credential.is_empty() {
+                0
+            } else {
+                let value = credential.len() + if name == style::BEARER { 7 } else { 0 };
+                let header = if name == style::BEARER {
+                    "authorization"
+                } else {
+                    "api-key"
+                };
+                record_size(size_of::<PairRec>() + header.len() + value).unwrap()
+            };
+            assert_eq!(reply.len(), field + fact, "{name} {}", credential.len());
+        }
+    }
 }
 
 const SET_HEADER: u16 = auth::tag::SET_HEADER;
@@ -106,13 +136,6 @@ fn each_style_presents_the_own_credential_and_states_cache_zero() {
             r#"{"header":"x-api-key"}"#,
             SET_HEADER,
             "x-api-key",
-            "sk-1",
-        ),
-        (
-            style::X_GOOG_API_KEY,
-            "{}",
-            SET_HEADER,
-            "x-goog-api-key",
             "sk-1",
         ),
         (
@@ -166,14 +189,10 @@ fn a_callers_credential_is_presented_in_the_bound_style() {
     assert_eq!(decoded.facts, vec![CACHE_ZERO]);
     assert!(raised.is_none());
 
-    let (decoded, _) = lent(
-        &header(style::X_GOOG_API_KEY, "{}"),
-        "x-api-key",
-        b"caller-key",
-    );
+    let (decoded, _) = lent(&header(style::API_KEY, "{}"), "x-api-key", b"caller-key");
     assert_eq!(
         decoded.fields,
-        vec![(SET_HEADER, "x-goog-api-key".into(), "caller-key".into())]
+        vec![(SET_HEADER, "api-key".into(), "caller-key".into())]
     );
 
     let (decoded, _) = lent(
@@ -231,12 +250,68 @@ fn an_unpresentable_credential_is_omitted_and_raises_its_number() {
     assert!(raised.text.contains("not valid UTF-8"), "{}", raised.text);
 }
 
+/// The diagnostic lines, word for word: one per kind of presentation, for a byte no header value may
+/// carry and for a caller credential that is not UTF-8.
+#[test]
+fn the_diagnostic_lines_are_worded_exactly() {
+    let family = r#"{"families":[{"prefix":"fam-","header":"x-api-key"}]}"#;
+    let cases = [
+        (
+            style::API_KEY,
+            r#"{"header":"x-api-key"}"#,
+            diag::APIKEY_INVALID_BYTES,
+            "egress credential contains invalid header bytes (",
+            "); omitting auth header — upstream will reject with 401 header=x-api-key",
+        ),
+        (
+            style::BEARER,
+            "{}",
+            diag::AUTH_INVALID_HEADER_BYTES,
+            "authorization credential contains invalid header bytes (",
+            "); omitting auth header — upstream will reject with 401 header=authorization",
+        ),
+        (
+            style::QUERY_KEY,
+            r#"{"param":"key"}"#,
+            diag::APIKEY_INVALID_BYTES,
+            "egress credential contains invalid bytes (",
+            "); omitting the auth query parameter — upstream will reject with 401 param=key",
+        ),
+        (
+            style::API_KEY,
+            family,
+            diag::CREDENTIAL_INVALID_BYTES,
+            "auth credential contains bytes invalid for an HTTP header value (",
+            "); omitting the credential header — upstream will return 401, check the key \
+             configuration header=x-api-key",
+        ),
+    ];
+    for (name, settings, number, head, tail) in cases {
+        let h = header(name, settings);
+        let byte = if number == diag::CREDENTIAL_INVALID_BYTES {
+            "e.g. a trailing newline"
+        } else {
+            "ASCII control character"
+        };
+        for (credential, why) in [
+            (&b"fam-key\n"[..], byte),
+            (&b"fam-key\xff"[..], "not valid UTF-8"),
+        ] {
+            let (decoded, raised) = lent(&h, "x-api-key", credential);
+            assert!(decoded.fields.is_empty(), "{name}");
+            let raised = raised.expect("a note is raised");
+            assert_eq!(raised.number, number, "{name}");
+            assert_eq!(raised.text, format!("{head}{why}{tail}"), "{name}");
+        }
+    }
+}
+
 /// An own credential that is not UTF-8 is REFUSED R_CONFIG, naming the field only.
 #[test]
 fn an_own_credential_that_is_not_utf8_is_refused() {
     let fail = own(&header(style::BEARER, "{}"), &[0xff]).expect_err("refused");
     assert_eq!(fail.code(), refused::R_CONFIG);
-    assert!(fail.text().contains("credential"), "{}", fail.text());
+    assert_eq!(fail.text(), "credential: the credential is not UTF-8");
 }
 
 /// The config judgement: the shape, then the style, then the settings, in the refusal's own words.
@@ -249,7 +324,8 @@ fn the_config_judgement_refuses_by_name() {
         r#"{"style":"bearer","extra":1}"#,
         r#"{"style":"bearer","credential":"sk-live"}"#,
         r#"{"style":"bearer","credential":{"$secret":1,"x":2}}"#,
-        r#"{"style":"sigv4"}"#,
+        r#"{"style":"other"}"#,
+        r#"{"style":"x-goog-api-key"}"#,
         r#"{"style":"bearer","settings":[1]}"#,
     ] {
         let (code, text) = refusal(config);
@@ -258,11 +334,11 @@ fn the_config_judgement_refuses_by_name() {
     }
     let (_, text) = refusal(r#"{"style":"bearer","settings":{"a":1,"b":2}}"#);
     assert!(text.contains("`a`") && text.contains("`b`"), "{text}");
-    // A config that names a secret handle and the keys a style reads is accepted.
+    // A config that names a secret handle and the keys a style reads is accepted (a 1.5.5
+    // `protocol` is dropped).
     for config in [
         r#"{"style":"bearer","credential":{"$secret":7}}"#,
         r#"{"style":"api-key","credential":{"$secret":7},"settings":{"header":"x-key","protocol":"p"}}"#,
-        r#"{"style":"x-goog-api-key"}"#,
     ] {
         assert!(Header::from_config(config.as_bytes()).is_ok(), "{config}");
     }
@@ -277,12 +353,19 @@ fn an_instances_debug_never_prints_a_credential() {
     assert!(!shown.contains("sk-"), "{shown}");
 }
 
-/// The four styles are exactly those the describe states, each `STYLE_PER_REQUEST`.
+/// The three styles are exactly those the describe states, each `STYLE_PER_REQUEST`.
 #[test]
-fn the_style_flags_are_per_request_for_exactly_the_four_styles() {
-    assert_eq!(STYLES, ["bearer", "api-key", "x-goog-api-key", "query-key"]);
+fn the_style_flags_are_per_request_for_exactly_the_three_styles() {
+    assert_eq!(STYLES, ["bearer", "api-key", "query-key"]);
     for style in STYLES {
-        let body = style_flags(style);
+        let mut out = Reply::new();
+        out.put_parts(auth::tag::D_STYLE_FLAGS, &style_parts(style))
+            .expect("style fits");
+        let body = Records::new(out.as_bytes())
+            .next()
+            .expect("one record")
+            .expect("a well-formed record")
+            .body;
         assert_eq!(body[..8], auth::STYLE_PER_REQUEST.to_le_bytes());
         assert_eq!(&body[8..], style.as_bytes());
     }

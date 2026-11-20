@@ -7,7 +7,7 @@
   "properties": {
     "style": {
       "description": "The outbound style this instance presents.",
-      "enum": ["bearer", "api-key", "x-goog-api-key", "query-key"]
+      "enum": ["bearer", "api-key", "query-key"]
     },
     "credential": {"type":"object","required":["$secret"],"properties":{"$secret":{"type":"integer","minimum":1,"maximum":65535}},"additionalProperties":false},
     "settings": {
@@ -28,22 +28,10 @@
           "description": "Caller-credential presentation, checked when the style is bound. Any JSON value passes this schema."
         },
         "protocol": {
-          "description": "Protocol label, checked when the style is bound. Any JSON value passes this schema."
+          "description": "1.5.5 key, dropped on open whatever its value; no style reads it."
         },
         "param": {
           "description": "Query parameter name, checked when the style is bound. Any JSON value passes this schema."
-        },
-        "token_url": {
-          "description": "Forwarded provider setting; ignored by this plugin, including its value."
-        },
-        "token_uri": {
-          "description": "Forwarded provider setting; ignored by this plugin, including its value."
-        },
-        "scope": {
-          "description": "Forwarded provider setting; ignored by this plugin, including its value."
-        },
-        "subject": {
-          "description": "Forwarded provider setting; ignored by this plugin, including its value."
         }
       },
       "additionalProperties": false

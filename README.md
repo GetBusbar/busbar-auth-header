@@ -21,7 +21,6 @@ bound credential and the caller's verified credential (passthrough).
 |---|---|
 | `bearer` | `authorization: Bearer <credential>` |
 | `api-key` | `<credential>` in a header, `api-key` unless `header` names another |
-| `x-goog-api-key` | `<credential>` in a header, `x-goog-api-key` unless `header` names another |
 | `query-key` | `<credential>` as the query parameter `key` unless `param` names another (never a header) |
 
 Nonblank credential bytes are preserved, including leading and trailing space and tab, unless
@@ -41,19 +40,19 @@ credential to OAuth's bearer-token grammar. The upstream service judges the cred
 ## Config
 
 Configured under the `header` module name. The style's settings are a JSON object; any key the
-style does not read is refused by name (``settings: unknown key `<key>` ``), except the provider keys
-the kernel writes into every style (`token_url`, `token_uri`, `scope`, `subject`), which are ignored.
+style does not read is refused by name (``settings: unknown key `<key>` ``). A 1.5.5 settings bag's
+`protocol` label is no setting of any style: `open` drops it with one report line and hands the
+canonical config back to busbar.
 Instance validation, open and refresh check object shape and known key names across all styles
 (`settings.<key>: unknown key`); values and the selected style's keys are judged when binding it.
 
 | key | styles | meaning |
 |---|---|---|
-| `header` | `api-key`, `x-goog-api-key` | the credential header name (an RFC 9110 token, any case, presented lower-case; message framing, routing and connection-control fields are refused) |
+| `header` | `api-key` | the credential header name (an RFC 9110 token, any case, presented lower-case; message framing, routing and connection-control fields are refused) |
 | `param` | `query-key` | the query parameter name |
-| `families` | `bearer`, `api-key`, `x-goog-api-key` | `[{prefix, header?, trim_start?}]`: the first row whose `prefix` the credential starts with sets the presentation (no `header` = a bearer) |
+| `families` | `bearer`, `api-key` | `[{prefix, header?, trim_start?}]`: the first row whose `prefix` the credential starts with sets the presentation (no `header` = a bearer) |
 | `own` | the header styles | `{header?, trim_start?}`: how an own credential matching no family is presented (no `header` = a bearer) |
 | `passthrough` | the header styles | `{header?, trim_start?}`: the same for the caller's credential |
-| `protocol` | the header styles | the lane's protocol name, which an unpresentable-credential diagnostic names |
 | `trim_start` | in `families`, `own`, `passthrough` | for a raw header, remove leading Unicode whitespace; other presentation bytes are preserved |
 
 Family prefix selection ignores leading Unicode whitespace, preserving the existing family rule.
@@ -61,16 +60,18 @@ Without `trim_start`, the emitted value retains both ASCII and non-ASCII whitesp
 selected raw trim removes the whole credential, it presents no field and
 does not report invalid bytes. Query parameter names retain their case; header names do not.
 
-Refusals, each by setting name: `header`, `param` or `protocol` present but blank
+Refusals, each by setting name: `header` or `param` present but blank
 (`must not be blank`); a `header` (or `families[i].header`, `own.header`, `passthrough.header`)
 that is not an RFC 9110 token or names framing, routing or connection controls; `families[i].prefix` empty, blank or starting with whitespace; `trim_start` set in a
 `families[i]`, `own` or `passthrough` that names no `header` (a bearer is never trimmed); `param` that is not a token
-free of `&` and `#`; `protocol` holding a control character. An absent (or null) setting keeps its
+free of `&` and `#`. An absent (or null) setting keeps its
 default.
 
 The plugin declares `BUSBAR-4030` for invalid credentials under a scheme with a family table.
 The other emitted IDs, `BUSBAR-4013` and `BUSBAR-7087`, belong to the core catalogue and are not
-redeclared here. A per-request diagnostic records names and reasons, never credential bytes.
+redeclared here. A per-request diagnostic records the field it would have set (`header=` or `param=`) and the
+reason, never credential bytes. A credential in `x-goog-api-key` is the `api-key` style with
+`header: x-goog-api-key`.
 
 ## Build
 

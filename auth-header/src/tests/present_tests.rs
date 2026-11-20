@@ -7,7 +7,7 @@
 use super::*;
 
 use crate::present::is_legal_header_value;
-use crate::test_support::{Plain, PresentExt};
+use crate::test_support::{scheme, uniform, Plain};
 
 /// Keys, and whether the wire admits them (the `HeaderValue::from_str` rule).
 const KEY_VECTORS: &[(&str, bool)] = &[
@@ -32,9 +32,7 @@ fn bearer_builder_presents_every_admitted_key_and_omits_the_rest() {
             Vec::new()
         };
         assert_eq!(
-            StaticScheme::uniform(Presentation::BEARER)
-                .present(key, Mode::Own)
-                .plain(),
+            uniform(Presentation::BEARER).fields(key, Mode::Own).plain(),
             expected,
             "the bearer style, key {key:?}"
         );
@@ -47,34 +45,34 @@ fn bearer_builder_presents_every_admitted_key_and_omits_the_rest() {
 fn custom_header_builder_presents_the_raw_key_under_its_own_name() {
     for &(key, legal) in KEY_VECTORS {
         let expected = if legal && !key.is_empty() {
-            vec![("x-goog-api-key".to_string(), key.to_string())]
+            vec![("x-other-key".to_string(), key.to_string())]
         } else {
             Vec::new()
         };
         assert_eq!(
-            StaticScheme::uniform(Presentation::raw("x-goog-api-key"))
-                .present(key, Mode::Own)
+            uniform(Presentation::raw("x-other-key"))
+                .fields(key, Mode::Own)
                 .plain(),
             expected,
-            "the x-goog-api-key style, key {key:?}"
+            "a custom header, key {key:?}"
         );
     }
 }
 
-/// `api-key` and `x-goog-api-key` never cross-contaminate each other's header name.
+/// Two custom header names never cross-contaminate each other.
 #[test]
 fn the_two_custom_header_styles_keep_their_own_names() {
     assert_eq!(
-        StaticScheme::uniform(Presentation::raw("api-key"))
-            .present("azure-key-xyz", Mode::Own)
+        uniform(Presentation::raw("api-key"))
+            .fields("key-xyz", Mode::Own)
             .plain(),
-        vec![("api-key".to_string(), "azure-key-xyz".to_string())]
+        vec![("api-key".to_string(), "key-xyz".to_string())]
     );
     assert_eq!(
-        StaticScheme::uniform(Presentation::raw("x-goog-api-key"))
-            .present("goog-key", Mode::Own)
+        uniform(Presentation::raw("x-other-key"))
+            .fields("other-key", Mode::Own)
             .plain(),
-        vec![("x-goog-api-key".to_string(), "goog-key".to_string())]
+        vec![("x-other-key".to_string(), "other-key".to_string())]
     );
 }
 
@@ -82,13 +80,13 @@ fn the_two_custom_header_styles_keep_their_own_names() {
 #[test]
 fn a_custom_header_style_omits_a_key_with_crlf_in_it() {
     for (header, secret) in [
-        ("api-key", "azure-key-\r\nX-Forwarded-For: 10.0.0.1"),
-        ("x-goog-api-key", "goog-key-\r\ninjected"),
-        ("api-key", "azure-key-\u{0}-nul"),
+        ("api-key", "key-\r\nX-Forwarded-For: 10.0.0.1"),
+        ("x-other-key", "other-key-\r\ninjected"),
+        ("api-key", "key-\u{0}-nul"),
     ] {
         assert!(
-            StaticScheme::uniform(Presentation::raw(header))
-                .present(secret, Mode::Own)
+            uniform(Presentation::raw(header))
+                .fields(secret, Mode::Own)
                 .plain()
                 .is_empty(),
             "{header} put an un-encodable key on the wire"
@@ -113,8 +111,8 @@ fn header_value_rule_is_the_header_value_type_rule() {
 /// A dialect's credential-family table (as a dialect declares one): an API key
 /// presents as `x-api-key` with its leading whitespace trimmed, an OAuth token as a bearer, and a
 /// credential of neither family by the mode — own as `x-api-key`, a caller's as a bearer.
-fn family_scheme() -> StaticScheme {
-    StaticScheme::new(
+fn family_scheme() -> Binding {
+    scheme(
         vec![
             Family {
                 prefix: "sk-ant-api".to_string(),
@@ -137,29 +135,29 @@ fn family_scheme() -> StaticScheme {
 fn a_family_table_presents_by_prefix_then_by_mode() {
     let s = family_scheme();
     assert_eq!(
-        s.present("  sk-ant-api03-abc", Mode::Own).plain(),
+        s.fields("  sk-ant-api03-abc", Mode::Own).plain(),
         vec![("x-api-key".to_string(), "sk-ant-api03-abc".to_string())],
         "an API key: x-api-key, leading whitespace trimmed"
     );
     assert_eq!(
-        s.present("sk-ant-api03-abc", Mode::Passthrough).plain(),
+        s.fields("sk-ant-api03-abc", Mode::Passthrough).plain(),
         vec![("x-api-key".to_string(), "sk-ant-api03-abc".to_string())],
         "the family decides whatever the mode"
     );
     assert_eq!(
-        s.present("sk-ant-oat01-xyz", Mode::Own).plain(),
+        s.fields("sk-ant-oat01-xyz", Mode::Own).plain(),
         vec![(
             "authorization".to_string(),
             "Bearer sk-ant-oat01-xyz".to_string()
         )]
     );
     assert_eq!(
-        s.present("other", Mode::Own).plain(),
+        s.fields("other", Mode::Own).plain(),
         vec![("x-api-key".to_string(), "other".to_string())],
         "no family, own: the own presentation"
     );
     assert_eq!(
-        s.present("other", Mode::Passthrough).plain(),
+        s.fields("other", Mode::Passthrough).plain(),
         vec![("authorization".to_string(), "Bearer other".to_string())],
         "no family, a caller's: the passthrough presentation"
     );
@@ -168,7 +166,7 @@ fn a_family_table_presents_by_prefix_then_by_mode() {
 /// Overlapping rows: the first matching row wins, not the most specific or the last.
 #[test]
 fn the_first_matching_family_row_wins() {
-    let s = StaticScheme::new(
+    let s = scheme(
         vec![
             Family {
                 prefix: "sk-".to_string(),
@@ -183,7 +181,7 @@ fn the_first_matching_family_row_wins() {
         Presentation::BEARER,
     );
     assert_eq!(
-        s.present("sk-ant-x", Mode::Own).plain(),
+        s.fields("sk-ant-x", Mode::Own).plain(),
         vec![("authorization".to_string(), "Bearer sk-ant-x".to_string())],
         "the broader first row wins over the narrower later one"
     );
@@ -210,15 +208,15 @@ fn nonblank_opaque_credentials_preserve_spaces_and_tabs_in_both_modes() {
     ] {
         for mode in [Mode::Own, Mode::Passthrough] {
             assert_eq!(
-                StaticScheme::uniform(Presentation::BEARER)
-                    .present(credential, mode)
+                uniform(Presentation::BEARER)
+                    .fields(credential, mode)
                     .plain(),
                 vec![("authorization".into(), format!("Bearer {credential}"))]
             );
-            for header in ["api-key", "x-goog-api-key", "x-api-key"] {
+            for header in ["api-key", "x-other-key", "x-api-key"] {
                 assert_eq!(
-                    StaticScheme::uniform(Presentation::raw(header))
-                        .present(credential, mode)
+                    uniform(Presentation::raw(header))
+                        .fields(credential, mode)
                         .plain(),
                     vec![(header.into(), credential.into())]
                 );
@@ -228,9 +226,7 @@ fn nonblank_opaque_credentials_preserve_spaces_and_tabs_in_both_modes() {
                 trim_start: true,
             };
             assert_eq!(
-                StaticScheme::uniform(selected)
-                    .present(credential, mode)
-                    .plain(),
+                uniform(selected).fields(credential, mode).plain(),
                 vec![("x-api-key".into(), credential.trim_start().into())]
             );
         }
@@ -239,13 +235,17 @@ fn nonblank_opaque_credentials_preserve_spaces_and_tabs_in_both_modes() {
 
 #[test]
 fn bearer_presentation_preserves_credentials_beyond_the_stack_buffer() {
-    let credential = "x".repeat(17 * 1024);
-    for mode in [Mode::Own, Mode::Passthrough] {
-        assert_eq!(
-            StaticScheme::uniform(Presentation::BEARER)
-                .present(&credential, mode)
-                .plain(),
-            vec![("authorization".into(), format!("Bearer {credential}"))]
-        );
+    // Either side of each staging size (`Bearer ` is 7 bytes of it), then the heap buffer.
+    for len in [505, 506, 4089, 4090, 17 * 1024] {
+        let credential = "x".repeat(len);
+        for mode in [Mode::Own, Mode::Passthrough] {
+            assert_eq!(
+                uniform(Presentation::BEARER)
+                    .fields(&credential, mode)
+                    .plain(),
+                vec![("authorization".into(), format!("Bearer {credential}"))],
+                "{len}"
+            );
+        }
     }
 }
