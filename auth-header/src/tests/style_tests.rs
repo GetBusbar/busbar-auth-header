@@ -771,3 +771,81 @@ fn a_callers_unpresentable_credential_is_noted_by_its_passthrough_presentation()
         Some(Note::Header("x-caller".to_string()))
     );
 }
+
+/// `basic` (RFC 7617) presents the bound password under the settings' `user` as
+/// `authorization: Basic base64(user:password)`: the 1.5.5 provider whose `base_url` carried
+/// `user:password@` (UD-74). The encoding is RFC 4648 base64 at every padding length, over the
+/// user and password as UTF-8. A blank password presents nothing and is no fault; one a header
+/// value may not carry presents nothing and is noted as the `authorization` field it would have
+/// ridden in. A caller's credential forwards as a bearer: in 1.5.5 an `authorization` header the
+/// request set won over the URL's userinfo.
+#[test]
+fn basic_presents_the_user_and_password_as_rfc_7617_credentials() {
+    for (user, password, encoded) in [
+        ("Aladdin", "open sesame", "QWxhZGRpbjpvcGVuIHNlc2FtZQ=="),
+        ("test", "123\u{a3}", "dGVzdDoxMjPCow=="),
+        ("user", "pass", "dXNlcjpwYXNz"),
+        ("user", "pas", "dXNlcjpwYXM="),
+    ] {
+        let settings = format!(r#"{{"user":"{user}"}}"#);
+        let (r, notes) = open("basic", Some(password), &settings);
+        assert_eq!(
+            own(r),
+            vec![("authorization".to_string(), format!("Basic {encoded}"))],
+            "{user}"
+        );
+        assert!(notes.is_empty(), "{user}");
+    }
+    let (r, notes) = open("basic", Some(""), r#"{"user":"u"}"#);
+    assert!(own(r).is_empty());
+    assert!(notes.is_empty(), "a blank password is not a fault");
+    let (r, notes) = open("basic", None, r#"{"user":"u"}"#);
+    assert!(own(r).is_empty());
+    assert!(notes.is_empty(), "keyless is not a fault");
+    let (r, notes) = open("basic", Some("pw\r\nx"), r#"{"user":"u"}"#);
+    assert!(own(r).is_empty());
+    assert_eq!(notes, [Note::Bearer("authorization".to_string())]);
+    let bound = open("basic", Some("pw"), r#"{"user":"u"}"#)
+        .0
+        .expect("opens");
+    assert_eq!(
+        bound.passthrough("caller-1"),
+        vec![("authorization".to_string(), "Bearer caller-1".to_string())]
+    );
+    assert!(!bound.query());
+}
+
+/// `basic`'s `user` is required, non-blank and free of `:` (RFC 7617 §2: the first colon ends the
+/// user-id), refused by name and never quoted; `basic` reads no other key.
+#[test]
+fn a_basic_user_is_required_nonblank_and_colon_free() {
+    assert_eq!(
+        lines(open("basic", Some("pw"), "{}").0),
+        ["settings: outbound auth setting `user` is required by style `basic`"]
+    );
+    assert_eq!(
+        lines(open("basic", Some("pw"), r#"{"user":" \t"}"#).0),
+        ["settings: outbound auth setting `user` must not be blank"]
+    );
+    let refused = lines(open("basic", Some("pw"), r#"{"user":"secret-ish:part"}"#).0);
+    assert_eq!(
+        refused,
+        ["settings: outbound auth setting `user` must not contain `:` (RFC 7617)"]
+    );
+    assert!(!refused.concat().contains("secret-ish"));
+    assert_eq!(
+        lines(
+            open(
+                "basic",
+                Some("pw"),
+                r#"{"user":"u","header":"x","families":[],"param":"p"}"#
+            )
+            .0
+        ),
+        [
+            "settings: unknown key `families`",
+            "settings: unknown key `header`",
+            "settings: unknown key `param`",
+        ]
+    );
+}
