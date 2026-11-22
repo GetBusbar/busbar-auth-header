@@ -3,8 +3,9 @@
 
 //! # busbar-auth-header — the header-presentation auth styles, one auth-kind plugin
 //!
-//! `bearer`, `api-key` and `query-key` are one mechanism: a credential presented
-//! in an HTTP header (or, for `query-key`, as a query parameter). Each style serves both the
+//! `bearer`, `api-key`, `query-key` and `basic` are one mechanism: a credential presented
+//! in an HTTP header (or, for `query-key`, as a query parameter; for `basic`, as the password
+//! of an RFC 7617 `user:password` pair). Each style serves both the
 //! operator's own bound credential and the caller's verified credential (passthrough). The plugin
 //! is outbound-only: it declares `outbound` and no inbound verification, and it keeps no secret
 //! (the own credential is read through custody on each call).

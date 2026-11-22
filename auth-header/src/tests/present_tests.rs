@@ -249,3 +249,54 @@ fn bearer_presentation_preserves_credentials_beyond_the_stack_buffer() {
         }
     }
 }
+
+/// A basic binding of user `u` (as `open_binding` builds it).
+fn basic_u() -> Binding {
+    let mut binding = uniform(Presentation::BEARER);
+    binding.user = Some("u".to_string());
+    binding
+}
+
+#[test]
+fn basic_presentation_preserves_credentials_beyond_the_stack_buffer() {
+    // `u:x` then `xxx` per step encode as `dTp4` then `eHh4`: either side of each staging size
+    // (`Basic ` is 6 bytes of it), then the heap buffer.
+    for steps in [125, 126, 1021, 1022, 5000] {
+        let credential = format!("x{}", "xxx".repeat(steps));
+        let expected = format!("Basic dTp4{}", "eHh4".repeat(steps));
+        assert_eq!(
+            basic_u().fields(&credential, Mode::Own).plain(),
+            vec![("authorization".into(), expected)],
+            "{steps}"
+        );
+    }
+}
+
+/// Every key the wire admits is presented as basic in own mode, nothing for the rest; a caller's
+/// key forwards as a bearer.
+#[test]
+fn basic_builder_presents_every_admitted_key_and_forwards_a_callers_as_a_bearer() {
+    for &(key, legal) in KEY_VECTORS {
+        let presented = basic_u().fields(key, Mode::Own).plain();
+        match presented.as_slice() {
+            [] => assert!(!legal || key.is_empty(), "the basic style, key {key:?}"),
+            [(name, value)] => {
+                assert!(legal && !key.is_empty(), "the basic style, key {key:?}");
+                assert_eq!(name, "authorization");
+                assert!(value.starts_with("Basic dT"), "{value}");
+                assert!(!value.contains(key), "{value}");
+            }
+            more => panic!("one field at most: {more:?}"),
+        }
+        let expected = if legal && !key.is_empty() {
+            vec![("authorization".to_string(), format!("Bearer {key}"))]
+        } else {
+            Vec::new()
+        };
+        assert_eq!(
+            basic_u().fields(key, Mode::Passthrough).plain(),
+            expected,
+            "a caller's key {key:?}"
+        );
+    }
+}

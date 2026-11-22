@@ -21,9 +21,14 @@ use crate::cold::Cause;
 use crate::opening;
 use crate::present::{self, Binding, Mode, Presentation, Presented};
 
-/// The three styles this plugin implements: the core vocabulary's `bearer` and `api-key`, plus
-/// `query-key`.
-pub(crate) const STYLES: [&str; 3] = [present::BEARER, present::API_KEY, present::QUERY_KEY];
+/// The four styles this plugin implements: the core vocabulary's `bearer` and `api-key`, plus
+/// `query-key` and `basic`.
+pub(crate) const STYLES: [&str; 4] = [
+    present::BEARER,
+    present::API_KEY,
+    present::QUERY_KEY,
+    present::BASIC,
+];
 
 /// The instance's config as core bound it: the style, the credential's secret handle (absent for a
 /// binding that only forwards the caller's credential) and the style's settings. Unknown keys are

@@ -37,6 +37,10 @@ fn the_schema_matches_the_config_judgement() {
             true,
         ),
         (
+            json!({"style": "basic", "credential": {"$secret": 4}, "settings": {"user": "u"}}),
+            true,
+        ),
+        (
             json!({"style": "bearer", "settings": {"families": [], "protocol": "p"}}),
             true,
         ),

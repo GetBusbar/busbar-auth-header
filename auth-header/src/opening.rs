@@ -18,7 +18,7 @@ use serde::de::DeserializeOwned;
 use sonic_rs::LazyValue;
 
 use crate::present::{
-    Binding, Family, Presentation, API_KEY, BEARER, QUERY_KEY, QUERY_KEY_DEFAULT_PARAM,
+    Binding, Family, Presentation, API_KEY, BASIC, BEARER, QUERY_KEY, QUERY_KEY_DEFAULT_PARAM,
 };
 
 /// The keys `api-key` reads.
@@ -27,6 +27,8 @@ const RAW_KEYS: &[&str] = &["header", "families", "own", "passthrough"];
 const BEARER_KEYS: &[&str] = &["families", "own", "passthrough"];
 /// The keys `query-key` reads.
 const QUERY_KEYS: &[&str] = &["param"];
+/// The keys `basic` reads (its header is always `authorization`, its password the credential).
+const BASIC_KEYS: &[&str] = &["user"];
 /// The 1.5.5 settings keys no style holds: dropped on open, whatever their value, before the
 /// settings are judged.
 pub(crate) const LEGACY_KEYS: &[&str] = &["protocol"];
@@ -47,7 +49,7 @@ type Settings<'a> = BTreeMap<String, LazyValue<'a>>;
 /// Whether some style reads `key`, or the 1.5.5 conversion drops it.
 #[cfg(test)]
 pub(crate) fn known_key(key: &str) -> bool {
-    [RAW_KEYS, BEARER_KEYS, QUERY_KEYS, LEGACY_KEYS]
+    [RAW_KEYS, BEARER_KEYS, QUERY_KEYS, BASIC_KEYS, LEGACY_KEYS]
         .iter()
         .any(|keys| keys.contains(&key))
 }
@@ -235,6 +237,7 @@ pub(crate) fn open_binding(style: &str, settings: Option<&[u8]>) -> Result<Opene
         BEARER => BEARER_KEYS,
         API_KEY => RAW_KEYS,
         QUERY_KEY => QUERY_KEYS,
+        BASIC => BASIC_KEYS,
         other => {
             return Err(refusal(format_args!(
                 "outbound auth style `{other}` is not served by this plugin"
@@ -286,6 +289,29 @@ fn bind(style: &str, m: &Settings<'_>) -> Result<Binding, Refusal> {
             presentation,
             true,
         ));
+    }
+    if style == BASIC {
+        // RFC 7617 §2: the user-id ends at the first colon, so a user holding one cannot be sent.
+        let Some(user) = text(m, "user")? else {
+            return Err(refusal(format_args!(
+                "outbound auth setting `user` is required by style `{BASIC}`"
+            )));
+        };
+        if user.contains(':') {
+            return Err(refusal(format_args!(
+                "outbound auth setting `user` must not contain `:` (RFC 7617)"
+            )));
+        }
+        // The own credential is the password, presented in `authorization`; a caller's credential
+        // forwards as a bearer.
+        let mut binding = indexed(
+            Vec::new(),
+            Presentation::BEARER,
+            Presentation::BEARER,
+            false,
+        );
+        binding.user = Some(user);
+        return Ok(binding);
     }
     let mut default = if style == BEARER {
         Presentation::BEARER
@@ -349,6 +375,7 @@ pub(crate) fn indexed(
         query,
         index,
         longest,
+        user: None,
     }
 }
 

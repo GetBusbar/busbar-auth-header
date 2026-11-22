@@ -30,7 +30,7 @@ fn opened(config: &str) -> Header {
 /// style here: refused by name like any unknown key, never silently accepted.
 #[test]
 fn a_forwarded_key_is_refused_by_name_for_every_style() {
-    for style in ["bearer", "api-key", "query-key"] {
+    for style in ["bearer", "api-key", "query-key", "basic"] {
         for key in ["token_url", "token_uri", "scope", "subject"] {
             let config = format!(r#"{{"style":"{style}","settings":{{"{key}":"v"}}}}"#);
             assert_eq!(
@@ -48,7 +48,7 @@ fn a_forwarded_key_is_refused_by_name_for_every_style() {
 fn no_style_is_named_for_one_upstream() {
     assert_eq!(
         STYLES.as_slice(),
-        ["bearer", "api-key", "query-key"].as_slice()
+        ["bearer", "api-key", "query-key", "basic"].as_slice()
     );
     assert_eq!(
         refused_text(r#"{"style":"x-goog-api-key"}"#),
