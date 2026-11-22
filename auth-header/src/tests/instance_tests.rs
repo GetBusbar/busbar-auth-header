@@ -353,10 +353,11 @@ fn an_instances_debug_never_prints_a_credential() {
     assert!(!shown.contains("sk-"), "{shown}");
 }
 
-/// The three styles are exactly those the describe states, each `STYLE_PER_REQUEST`.
+/// The styles (the three of 1.6.0, then `basic`) are exactly those the describe states, each
+/// `STYLE_PER_REQUEST`.
 #[test]
 fn the_style_flags_are_per_request_for_exactly_the_three_styles() {
-    assert_eq!(STYLES, ["bearer", "api-key", "query-key"]);
+    assert_eq!(STYLES, ["bearer", "api-key", "query-key", "basic"]);
     for style in STYLES {
         let mut out = Reply::new();
         out.put_parts(auth::tag::D_STYLE_FLAGS, &style_parts(style))

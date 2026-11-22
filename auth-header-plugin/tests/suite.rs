@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! The `header` plugin through the SDK's auth suite (IF 14), on the safe test host: the generic cases
-//! (describe, open, close, the entry guard, zeroize) for each of the three styles, on the plugin's own
+//! (describe, open, close, the entry guard, zeroize) for each of the four styles, on the plugin's own
 //! `PLUGIN` and, in CI, its release cdylib through admit (`BUSBAR_PLUGIN_CDYLIB`). No `unsafe`, no raw
 //! door.
 //!
@@ -20,10 +20,11 @@ use busbar_plugin_test::FakeNeeds;
 
 /// A config per style, in the operator's form: the style, no credential (a keyless binding that only
 /// forwards the caller's credential), the style's settings.
-const CONFIGS: [&[u8]; 3] = [
+const CONFIGS: [&[u8]; 4] = [
     br#"{"style":"bearer"}"#,
     br#"{"style":"api-key","settings":{"header":"x-api-key"}}"#,
     br#"{"style":"query-key","settings":{"param":"key"}}"#,
+    br#"{"style":"basic","settings":{"user":"u"}}"#,
 ];
 
 #[test]

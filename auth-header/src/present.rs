@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! THE STYLES AND THEIR PRESENTATION: `bearer`, `api-key`, `query-key` and a credential-family
-//! table. An instance binds one style to its settings
+//! THE STYLES AND THEIR PRESENTATION: `bearer`, `api-key`, `query-key`, `basic` and a
+//! credential-family table. An instance binds one style to its settings
 //! (`crate::opening::open_binding`); the per-request `outbound` call presents through the
 //! [`Binding`] in either credential mode ([`Mode`]). The header-value rule is this module's own
 //! ([`is_legal_header_value`]).
@@ -19,6 +19,9 @@ pub const API_KEY: &str = "api-key";
 /// The credential as a QUERY PARAMETER on the request target (`?key=<credential>` unless
 /// settings name another `param`), never a header.
 pub const QUERY_KEY: &str = "query-key";
+/// `authorization: Basic <base64(user:credential)>` (RFC 7617): the credential is the password, the
+/// settings name the `user`.
+pub const BASIC: &str = "basic";
 /// The query parameter [`QUERY_KEY`] presents under when the settings name none.
 pub const QUERY_KEY_DEFAULT_PARAM: &str = "key";
 
@@ -126,6 +129,9 @@ pub struct Binding {
     pub(crate) index: BTreeMap<String, usize>,
     /// The byte length of the longest family prefix: no longer probe can match a row.
     pub(crate) longest: usize,
+    /// [`BASIC`]'s user: the own credential is its password, presented as
+    /// `authorization: Basic <base64(user:password)>`. `None` for every other style.
+    pub(crate) user: Option<String>,
 }
 
 impl Binding {
@@ -173,9 +179,14 @@ impl Binding {
         if !is_legal_header_value(value) {
             return Presented::Unpresentable(presentation);
         }
-        match &presentation.header {
-            Some(header) => emit(header, value.as_bytes()),
-            None => with_bearer(value, |bearer| emit(BEARER_HEADER, bearer)),
+        match (&presentation.header, mode, &self.user) {
+            (Some(header), ..) => emit(header, value.as_bytes()),
+            // A basic binding reads no family table and no presentation setting, so its own
+            // credential is always presented here; a caller's forwards as a bearer.
+            (None, Mode::Own, Some(user)) => {
+                with_basic(user, value, |basic| emit(BEARER_HEADER, basic));
+            }
+            (None, ..) => with_bearer(value, |bearer| emit(BEARER_HEADER, bearer)),
         }
         Presented::Sent
     }
@@ -187,31 +198,88 @@ pub(crate) const BEARER_HEADER: &str = "authorization";
 /// The bearer scheme's prefix (`Authorization: Bearer <key>`).
 const BEARER_PREFIX: &[u8] = b"Bearer ";
 
-/// Run `f` over `Bearer <key>`, staged on the stack: in 512 bytes when it fits (an API key), in
-/// 4 KiB when that fits (a JWT), else in one exact-size heap buffer. Each is wiped when it drops.
-/// The stack buffer is sized to the value because zeroing it is most of what staging costs.
+/// The basic scheme's prefix (`Authorization: Basic <base64(user:password)>`, RFC 7617).
+const BASIC_PREFIX: &[u8] = b"Basic ";
+
+/// Run `f` over `Bearer <key>`, staged ([`with_staged`]).
 fn with_bearer(key: &str, f: impl FnOnce(&[u8])) {
-    let len = BEARER_PREFIX.len() + key.len();
+    with_staged(
+        BEARER_PREFIX.len() + key.len(),
+        |value| {
+            let (prefix, rest) = value.split_at_mut(BEARER_PREFIX.len());
+            prefix.copy_from_slice(BEARER_PREFIX);
+            rest.copy_from_slice(key.as_bytes());
+        },
+        f,
+    );
+}
+
+/// Run `f` over `Basic <base64(user:password)>` (RFC 7617), staged ([`with_staged`]): the
+/// `user:password` text is encoded as it is read, never assembled in a buffer of its own.
+fn with_basic(user: &str, password: &str, f: impl FnOnce(&[u8])) {
+    let plain = user.len() + 1 + password.len();
+    with_staged(
+        BASIC_PREFIX.len() + plain.div_ceil(3) * 4,
+        |value| {
+            let (prefix, rest) = value.split_at_mut(BASIC_PREFIX.len());
+            prefix.copy_from_slice(BASIC_PREFIX);
+            base64_into(
+                user.bytes()
+                    .chain(core::iter::once(b':'))
+                    .chain(password.bytes()),
+                rest,
+            );
+        },
+        f,
+    );
+}
+
+/// The RFC 4648 §4 base64 alphabet.
+const BASE64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+/// Write `bytes` into `out` as RFC 4648 §4 base64, padded: `out` holds exactly four bytes per three
+/// input bytes or part of three.
+fn base64_into(mut bytes: impl Iterator<Item = u8>, out: &mut [u8]) {
+    for quad in out.chunks_exact_mut(4) {
+        let Some(a) = bytes.next() else { break };
+        let b = bytes.next();
+        let c = bytes.next();
+        let (b0, c0) = (b.unwrap_or(0), c.unwrap_or(0));
+        let sextet = |i: u8| BASE64[usize::from(i & 0x3F)];
+        quad[0] = sextet(a >> 2);
+        quad[1] = sextet((a << 4) | (b0 >> 4));
+        quad[2] = if b.is_some() {
+            sextet((b0 << 2) | (c0 >> 6))
+        } else {
+            b'='
+        };
+        quad[3] = if c.is_some() { sextet(c0) } else { b'=' };
+    }
+}
+
+/// Run `f` over a value of `len` bytes that `fill` writes, staged on the stack: in 512 bytes when it
+/// fits (an API key), in 4 KiB when that fits (a JWT), else in one exact-size heap buffer. Each is
+/// wiped when it drops. The stack buffer is sized to the value because zeroing it is most of what
+/// staging costs.
+fn with_staged(len: usize, fill: impl FnOnce(&mut [u8]), f: impl FnOnce(&[u8])) {
     if len <= 512 {
-        staged::<512>(key, len, f);
+        staged::<512>(len, fill, f);
     } else if len <= 4096 {
-        staged::<4096>(key, len, f);
+        staged::<4096>(len, fill, f);
     } else {
         let mut value = SecureVec::zeroed(len);
-        value[..BEARER_PREFIX.len()].copy_from_slice(BEARER_PREFIX);
-        value[BEARER_PREFIX.len()..].copy_from_slice(key.as_bytes());
+        fill(&mut value[..]);
         f(&value);
     }
 }
 
-/// [`with_bearer`] in a stack buffer of `N` bytes. Only its first `len` bytes ever hold credential
+/// [`with_staged`] in a stack buffer of `N` bytes. Only its first `len` bytes ever hold credential
 /// bytes, so only those are wiped: a volatile wipe of the whole buffer per request would cost more
 /// than the presentation itself.
-fn staged<const N: usize>(key: &str, len: usize, f: impl FnOnce(&[u8])) {
+fn staged<const N: usize>(len: usize, fill: impl FnOnce(&mut [u8]), f: impl FnOnce(&[u8])) {
     let mut buf = [0_u8; N];
     let staged = Wiped(&mut buf[..len]);
-    staged.0[..BEARER_PREFIX.len()].copy_from_slice(BEARER_PREFIX);
-    staged.0[BEARER_PREFIX.len()..].copy_from_slice(key.as_bytes());
+    fill(staged.0);
     f(staged.0);
 }
 

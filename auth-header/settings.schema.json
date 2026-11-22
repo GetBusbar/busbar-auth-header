@@ -7,7 +7,7 @@
   "properties": {
     "style": {
       "description": "The outbound style this instance presents.",
-      "enum": ["bearer", "api-key", "query-key"]
+      "enum": ["bearer", "api-key", "query-key", "basic"]
     },
     "credential": {"type":"object","required":["$secret"],"properties":{"$secret":{"type":"integer","minimum":1,"maximum":65535}},"additionalProperties":false},
     "settings": {
@@ -32,6 +32,9 @@
         },
         "param": {
           "description": "Query parameter name, checked when the style is bound. Any JSON value passes this schema."
+        },
+        "user": {
+          "description": "The basic style's user (RFC 7617; non-blank, no colon), checked when the style is bound; the credential is its password. Any JSON value passes this schema."
         }
       },
       "additionalProperties": false
