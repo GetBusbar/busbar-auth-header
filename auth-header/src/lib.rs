@@ -64,8 +64,9 @@ pub const ERRORS: &[u16] = &[
 const SETTINGS_SCHEMA: &str = include_str!("../settings.schema.json");
 
 // The one `plugin!` line: this plugin's header, its stamp and its kind table. `former_names` is the
-// 1.5.5 `module:` word `header` (IF §12.10 item 2).
-busbar_plugin_abi::plugin!(Auth, instance::Header, former_names: "header");
+// 1.5.5 `module:` word `header` (IF §12.10 item 2) and the word `auth-header`, the module the 1.5.5 provider-URL
+// userinfo migration writes (busbar-migrate provider_userinfo).
+busbar_plugin_abi::plugin!(Auth, instance::Header, former_names: "header,auth-header");
 
 #[cfg(test)]
 #[path = "tests/catalogue_tests.rs"]
