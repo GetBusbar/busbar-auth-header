@@ -195,25 +195,22 @@ impl Header {
             .map(|value| value.as_raw_str().as_bytes());
         let opened = opening::open_binding(&config.style, settings)
             .map_err(|lines| Fail::refused_because(refused::R_CONFIG, lines))?;
-        let canonical = match &opened.settled {
-            Some(settings) => {
-                let mut canonical = String::new();
-                opening::canonical_config(
-                    &mut canonical,
-                    &config.style,
-                    config.credential.as_ref().map(|c| c.n),
-                    settings,
-                );
-                Some(canonical)
-            }
-            None => None,
-        };
-        Ok(Self {
+        let secret = config.credential.map(|c| c.n);
+        let mut header = Self {
             binding: opened.binding,
-            secret: config.credential.map(|c| SecretHandle(c.n)),
+            secret: secret.map(SecretHandle),
             dropped: opened.dropped,
-            canonical,
-        })
+            canonical: None,
+        };
+        if let Some(settings) = &opened.settled {
+            opening::canonical_config(
+                header.canonical.get_or_insert_default(),
+                &config.style,
+                secret,
+                settings,
+            );
+        }
+        Ok(header)
     }
 
     /// The answer for the caller credential core lent with the call (`O_CALLER_CRED`), if it lent
