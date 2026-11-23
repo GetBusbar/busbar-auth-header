@@ -24,6 +24,7 @@ busbar-plugin-abi = { workspace = true }
 # sanctioned parser and keeps the settings value for the style's own judgement.
 serde = { workspace = true }
 sonic-rs = { workspace = true }
+zeroize = { workspace = true }
 
 [dev-dependencies]
 # Dev-only: the schema test validates the embedded schema against representative documents.

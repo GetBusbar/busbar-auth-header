@@ -244,6 +244,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sonic-rs",
+ "zeroize",
 ]
 
 [[package]]
