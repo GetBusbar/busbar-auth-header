@@ -250,6 +250,41 @@ fn bearer_presentation_preserves_credentials_beyond_the_stack_buffer() {
     }
 }
 
+#[test]
+fn wiped_drop_applies_the_zeroize_barrier_after_filling_the_slice() {
+    // This checks the source policy. Reading the slice after drop would itself keep the fill
+    // observable, so that would give no evidence about the barrier or runtime disclosure.
+    let mut chars = include_str!("../present.rs").chars().peekable();
+    let mut source = String::new();
+    let mut block_depth = 0;
+    while let Some(ch) = chars.next() {
+        match (ch, chars.peek().copied(), block_depth) {
+            ('/', Some('/'), 0) => {
+                let _ = chars.find(|&ch| ch == '\n');
+            }
+            ('/', Some('*'), _) => {
+                chars.next();
+                block_depth += 1;
+            }
+            ('*', Some('/'), 1..) => {
+                chars.next();
+                block_depth -= 1;
+            }
+            (ch, _, 0) if !ch.is_whitespace() => source.push(ch),
+            _ => {}
+        }
+    }
+
+    let (_, implementation) = source
+        .split_once("implDropforWiped<'_>{fndrop(&mutself){")
+        .expect("Wiped has a Drop implementation");
+    let (body, _) = implementation.split_once('}').expect("drop has a body");
+    assert_eq!(
+        body,
+        "self.0.fill(0);zeroize::optimization_barrier(&*self.0);"
+    );
+}
+
 /// A basic binding of user `u` (as `open_binding` builds it).
 fn basic_u() -> Binding {
     let mut binding = uniform(Presentation::BEARER);
