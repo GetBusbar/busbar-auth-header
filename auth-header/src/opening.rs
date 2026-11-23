@@ -71,23 +71,50 @@ fn object(settings: Option<&[u8]>) -> Result<Settings<'_>, Refusal> {
     })
 }
 
-/// The words a value-level decode failure may show: serde's own for a missing or unknown field (they
-/// name a key, never a value), else the class only. The decoder's text can quote a value, so it is
-/// withheld, and no document position is named.
+/// A safe decode refusal: the error class, or serde's missing or unknown field message with any
+/// control characters escaped. The decoder's input fragment and position are withheld.
 #[cold]
-pub(crate) fn data_words(e: &sonic_rs::Error) -> Cow<'static, str> {
-    let mut text = e.to_string();
-    let cut = text
-        .find(" at line ")
-        .or_else(|| text.find(" at position "))
-        .unwrap_or(text.len());
-    let words = &text[..cut];
-    if words.starts_with("missing field `") || words.starts_with("unknown field `") {
-        text.truncate(cut);
-        Cow::Owned(text)
-    } else {
-        Cow::Borrowed("a field is missing or has the wrong type (the decoder's text is withheld)")
+pub(crate) fn decode_words(e: &sonic_rs::Error) -> Cow<'static, str> {
+    const WRONG_FIELD: &str =
+        "a field is missing or has the wrong type (the decoder's text is withheld)";
+    if e.is_syntax() || e.is_eof() {
+        return Cow::Borrowed("it is not well-formed JSON (the decoder's text is withheld)");
     }
+
+    let mut text = e.to_string();
+    if !(text.starts_with("missing field `") || text.starts_with("unknown field `")) {
+        return Cow::Borrowed(WRONG_FIELD);
+    }
+
+    if e.line() != 0 {
+        // A field name can contain position-like text. Match the parser's actual position and
+        // its display suffix, starting from the end of the message.
+        let position = format!(" at line {} column {}", e.line(), e.column());
+        let cut = text
+            .rmatch_indices(position.as_str())
+            .find_map(|(at, pos)| {
+                let tail = &text[at + pos.len()..];
+                (tail.is_empty() || tail.starts_with("\n\n\t")).then_some(at)
+            });
+        let Some(cut) = cut else {
+            return Cow::Borrowed(WRONG_FIELD);
+        };
+        text.truncate(cut);
+    }
+
+    let must_escape = |ch: char| ch.is_control() || matches!(ch, '\u{2028}' | '\u{2029}');
+    if !text.chars().any(must_escape) {
+        return Cow::Owned(text);
+    }
+    let mut escaped = String::with_capacity(text.len());
+    for ch in text.chars() {
+        if must_escape(ch) {
+            escaped.extend(ch.escape_default());
+        } else {
+            escaped.push(ch);
+        }
+    }
+    Cow::Owned(escaped)
 }
 
 /// `key`'s value, read as `T`: absent (or null) is `None`.
@@ -97,7 +124,7 @@ fn field<T: DeserializeOwned>(m: &Settings<'_>, key: &str) -> Result<Option<T>, 
         Some(raw) => sonic_rs::from_str(raw).map(Some).map_err(|e| {
             refusal(format_args!(
                 "outbound auth setting `{key}` is invalid: {}",
-                data_words(&e)
+                decode_words(&e)
             ))
         }),
     }

@@ -286,29 +286,28 @@ fn the_diagnostic_lines_are_worded_exactly() {
             r#"{"header":"x-api-key"}"#,
             diag::APIKEY_INVALID_BYTES,
             "egress credential contains invalid header bytes (",
-            "); omitting auth header — upstream will reject with 401 header=x-api-key",
+            "); omitting auth header. header=x-api-key",
         ),
         (
             style::BEARER,
             "{}",
             diag::AUTH_INVALID_HEADER_BYTES,
             "authorization credential contains invalid header bytes (",
-            "); omitting auth header — upstream will reject with 401 header=authorization",
+            "); omitting auth header. header=authorization",
         ),
         (
             style::QUERY_KEY,
             r#"{"param":"key"}"#,
             diag::APIKEY_INVALID_BYTES,
             "egress credential contains invalid bytes (",
-            "); omitting the auth query parameter — upstream will reject with 401 param=key",
+            "); omitting the auth query parameter. param=key",
         ),
         (
             style::API_KEY,
             family,
             diag::CREDENTIAL_INVALID_BYTES,
             "auth credential contains bytes invalid for an HTTP header value (",
-            "); omitting the credential header — upstream will return 401, check the key \
-             configuration header=x-api-key",
+            "); omitting the credential header. header=x-api-key",
         ),
     ];
     for (name, settings, number, head, tail) in cases {

@@ -16,7 +16,7 @@
     "slug": "egress-credential-invalid-bytes",
     "title": "Egress credential contains invalid bytes (header or query parameter omitted)",
     "summary": "A credential presented as a static header (api-key) or as a query parameter (query-key) contains bytes invalid there (for example a trailing newline), so the plugin omits it. It is logged on each request that would have carried it, naming the header (header=) or the parameter (param=). Before 1.6.0 core's retired BUSBAR-4013 carried this warning.",
-    "action": "Fix the credential's configured value (strip the control character, often a trailing newline from a file or env source). Requests omit the credential until it is fixed and the upstream will reject them with 401.",
+    "action": "Fix the credential's configured value (strip the control character, often a trailing newline from a file or env source). Requests omit the credential until it is fixed and may be refused by the upstream.",
     "since": "1.6.0"
   },
   {
@@ -26,7 +26,7 @@
     "slug": "bearer-invalid-header-bytes",
     "title": "Authorization credential contains invalid header bytes (authorization header omitted)",
     "summary": "A bearer credential contains bytes invalid in an HTTP header value (for example a trailing newline), so the plugin omits the authorization header. It is logged on each request that would have carried it, naming the header (header=authorization). Before 1.6.0 core's retired BUSBAR-7087 carried this warning.",
-    "action": "Fix the credential's configured value (strip the control character, often a trailing newline from a file or env source). Requests omit the credential until it is fixed and the upstream will reject them with 401.",
+    "action": "Fix the credential's configured value (strip the control character, often a trailing newline from a file or env source). Requests omit the credential until it is fixed and may be refused by the upstream.",
     "since": "1.6.0"
   }
 ]
