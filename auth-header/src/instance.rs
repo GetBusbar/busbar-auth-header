@@ -196,11 +196,16 @@ impl Header {
         let opened = opening::open_binding(&config.style, settings)
             .map_err(|lines| Fail::refused_because(refused::R_CONFIG, lines))?;
         let canonical = match &opened.settled {
-            Some(settings) => Some(opening::canonical_config(
-                &config.style,
-                config.credential.as_ref().map(|c| c.n),
-                settings,
-            )),
+            Some(settings) => {
+                let mut canonical = String::new();
+                opening::canonical_config(
+                    &mut canonical,
+                    &config.style,
+                    config.credential.as_ref().map(|c| c.n),
+                    settings,
+                );
+                Some(canonical)
+            }
             None => None,
         };
         Ok(Self {

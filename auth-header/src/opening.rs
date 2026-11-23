@@ -11,7 +11,7 @@
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
-use std::fmt;
+use std::fmt::{self, Write};
 
 use busbar_plugin_abi::host::{level, Host, HostExt};
 use serde::de::DeserializeOwned;
@@ -202,15 +202,21 @@ fn canonical(m: &Settings<'_>) -> Result<String, Refusal> {
     Ok(out)
 }
 
-/// The canonical config `{style, credential?, settings}` around the canonical `settings` object
+/// Write the canonical config `{style, credential?, settings}` into the instance-owned buffer,
+/// around the canonical `settings` object
 /// ([`Opened::settled`]); `secret` is the credential's secret position. `style` is one of the served
 /// style words ([`open_binding`] refuses any other): plain ASCII that needs no JSON escape.
-pub(crate) fn canonical_config(style: &str, secret: Option<u32>, settings: &str) -> String {
-    let credential = match secret {
-        Some(n) => format!("\"credential\":{{\"$secret\":{n}}},"),
-        None => String::new(),
-    };
-    format!("{{\"style\":\"{style}\",{credential}\"settings\":{settings}}}")
+pub(crate) fn canonical_config(out: &mut String, style: &str, secret: Option<u32>, settings: &str) {
+    out.push_str("{\"style\":\"");
+    out.push_str(style);
+    out.push_str("\",");
+    if let Some(n) = secret {
+        write!(out, "\"credential\":{{\"$secret\":{n}}},")
+            .expect("writing to a String cannot fail");
+    }
+    out.push_str("\"settings\":");
+    out.push_str(settings);
+    out.push('}');
 }
 
 /// One INFO report line per 1.5.5 key the conversion dropped, naming the key and never its value.
