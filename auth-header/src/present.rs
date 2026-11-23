@@ -240,7 +240,7 @@ const BASE64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz
 /// Write `bytes` into `out` as RFC 4648 §4 base64, padded: `out` holds exactly four bytes per three
 /// input bytes or part of three.
 fn base64_into(mut bytes: impl Iterator<Item = u8>, out: &mut [u8]) {
-    for quad in out.chunks_exact_mut(4) {
+    for quad in out.as_chunks_mut::<4>().0 {
         let Some(a) = bytes.next() else { break };
         let b = bytes.next();
         let c = bytes.next();
