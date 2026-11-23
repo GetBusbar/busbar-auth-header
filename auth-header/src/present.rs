@@ -297,9 +297,9 @@ struct Wiped<'a>(&'a mut [u8]);
 
 impl Drop for Wiped<'_> {
     fn drop(&mut self) {
-        // A plain fill, kept by black_box: only the staged prefix ever held credential bytes.
+        // Keep the optimizer from discarding the fill of the credential-bearing prefix.
         self.0.fill(0);
-        std::hint::black_box(&*self.0);
+        zeroize::optimization_barrier(&*self.0);
     }
 }
 
