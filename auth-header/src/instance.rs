@@ -179,14 +179,14 @@ impl Header {
     ///
     /// # Errors
     ///
-    /// REFUSED R_CONFIG: for a config that is not the `{style, credential, settings}` shape,
-    /// serde's words for a missing or unknown key (they name a key, never a value), else the class
-    /// only; for settings the style refuses, their `settings:` lines.
+    /// REFUSED R_CONFIG: for malformed JSON or the wrong `{style, credential, settings}` shape,
+    /// the decoder's error class or a missing or unknown field name. For settings the style
+    /// refuses, the refusal carries their `settings:` lines.
     pub(crate) fn from_config(bytes: &[u8]) -> Result<Self, Fail> {
         let config: Config<'_> = sonic_rs::from_slice(bytes).map_err(|e| {
             Fail::refused_format(
                 refused::R_CONFIG,
-                format_args!("config: {}", opening::data_words(&e)),
+                format_args!("config: {}", opening::decode_words(&e)),
             )
         })?;
         let settings = config
