@@ -71,3 +71,25 @@ fn the_schema_matches_the_config_judgement() {
         assert!(opening::known_key(key), "schema invented {key}");
     }
 }
+
+#[test]
+fn the_schema_and_runtime_accept_distinct_own_and_passthrough_presentations() {
+    check(&[
+        (
+            json!({
+                "style": "bearer",
+                "credential": {"$secret": 5},
+                "settings": {"own": {"header": "x-own-key", "trim_start": true}, "passthrough": {}}
+            }),
+            true,
+        ),
+        (
+            json!({
+                "style": "api-key",
+                "credential": {"$secret": 6},
+                "settings": {"own": {"header": "x-own-key"}, "passthrough": {"header": "x-caller-key"}}
+            }),
+            true,
+        ),
+    ]);
+}

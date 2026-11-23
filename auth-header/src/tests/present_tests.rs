@@ -187,6 +187,58 @@ fn the_first_matching_family_row_wins() {
     );
 }
 
+#[test]
+fn a_narrower_first_family_row_wins_over_a_broader_later_row() {
+    let s = scheme(
+        vec![
+            Family {
+                prefix: "sk-ant-".into(),
+                presented: Presentation::raw("x-narrow-key"),
+            },
+            Family {
+                prefix: "sk-".into(),
+                presented: Presentation::raw("x-broad-key"),
+            },
+        ],
+        Presentation::raw("x-own"),
+        Presentation::BEARER,
+    );
+    for mode in [Mode::Own, Mode::Passthrough] {
+        assert_eq!(
+            s.fields("sk-ant-x", mode),
+            vec![("x-narrow-key".into(), "sk-ant-x".into())]
+        );
+        assert_eq!(
+            s.fields("sk-x", mode),
+            vec![("x-broad-key".into(), "sk-x".into())]
+        );
+    }
+}
+
+#[test]
+fn the_first_family_row_wins_when_a_prefix_is_repeated() {
+    let s = scheme(
+        vec![
+            Family {
+                prefix: "sk-".into(),
+                presented: Presentation::raw("x-first-key"),
+            },
+            Family {
+                prefix: "sk-".into(),
+                presented: Presentation::raw("x-later-key"),
+            },
+        ],
+        Presentation::raw("x-own"),
+        Presentation::BEARER,
+    );
+    for mode in [Mode::Own, Mode::Passthrough] {
+        assert_eq!(
+            s.fields("sk-x", mode),
+            vec![("x-first-key".into(), "sk-x".into())]
+        );
+    }
+}
+
 /// The family table reads as settings data, exactly the shape the kernel resolves at seal.
 #[test]
 fn a_family_table_reads_from_settings_json() {
