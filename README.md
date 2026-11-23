@@ -27,6 +27,10 @@ through busbar's secret custody. The next secret read picks up a rotation.
 | `query-key` | `<credential>` as the query parameter `key` unless `param` names another |
 | `basic` | Own credential as `authorization: Basic <base64(username:password)>`, using `user` as the username and the bound credential as the password. Caller credential as `authorization: Bearer <credential>`. |
 
+To extract a verified caller's token, the plugin strips one leading `Bearer ` prefix from a lent
+`Authorization` value, matching both the header name and prefix case-insensitively, while values
+lent from other headers remain opaque.
+
 Nonblank credential bytes are preserved, including leading and trailing space and tab, unless
 the selected raw presentation explicitly sets `trim_start`. A credential containing only space
 and tab presents no auth field in either credential mode. After any selected raw trim, the
