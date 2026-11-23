@@ -586,25 +586,32 @@ fn framing_and_routing_fields_are_not_credential_carriers_in_any_presentation() 
         "Upgrade",
         "Proxy-Connection",
     ] {
-        for (style, settings) in [
-            (API_KEY, sonic_rs::json!({"header":name})),
-            (BEARER, sonic_rs::json!({"own":{"header":name}})),
-            (BEARER, sonic_rs::json!({"passthrough":{"header":name}})),
+        for (style, settings, setting) in [
+            (API_KEY, sonic_rs::json!({"header":name}), "header"),
+            (
+                BEARER,
+                sonic_rs::json!({"own":{"header":name}}),
+                "own.header",
+            ),
+            (
+                BEARER,
+                sonic_rs::json!({"passthrough":{"header":name}}),
+                "passthrough.header",
+            ),
             (
                 BEARER,
                 sonic_rs::json!({"families":[{"prefix":"sk-","header":name}]}),
+                "families[0].header",
             ),
         ] {
-            let errors = lines(open(style, Some("CREDENTIAL-CANARY"), &settings.to_string()).0);
-            assert!(
-                errors
-                    .iter()
-                    .any(|line| line.contains("credential carrier")),
-                "{name}: {errors:?}"
+            assert_eq!(
+                lines(open(style, None, &settings.to_string()).0),
+                [format!(
+                    "settings: outbound auth setting `{setting}` names an HTTP framing, routing or \
+                     connection-control field, not a credential carrier"
+                )],
+                "{name} in {setting}"
             );
-            assert!(errors
-                .iter()
-                .all(|line| !line.contains("CREDENTIAL-CANARY")));
         }
     }
     for name in [

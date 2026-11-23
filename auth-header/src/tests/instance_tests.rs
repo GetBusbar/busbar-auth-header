@@ -197,10 +197,21 @@ fn a_callers_credential_is_presented_in_the_bound_style() {
 
     let (decoded, _) = lent(
         &header(style::QUERY_KEY, r#"{"param":"key"}"#),
-        "authorization",
-        b"BEARER q",
+        "aUtHoRiZaTiOn",
+        b"bEaReR q",
     );
     assert_eq!(decoded.fields, vec![(SET_QUERY, "key".into(), "q".into())]);
+
+    let (decoded, raised) = lent(
+        &header(style::API_KEY, "{}"),
+        "x-api-key",
+        b"Bearer caller-token",
+    );
+    assert_eq!(
+        decoded.fields,
+        vec![(SET_HEADER, "api-key".into(), "Bearer caller-token".into())]
+    );
+    assert!(raised.is_none());
 }
 
 /// A credential no header value may carry is omitted and raises its declared number, naming the
@@ -328,6 +339,24 @@ fn the_diagnostic_lines_are_worded_exactly() {
             assert_eq!(raised.text, format!("{head}{why}{tail}"), "{name}");
         }
     }
+}
+
+#[test]
+fn an_invalid_utf8_caller_with_no_matching_family_names_the_passthrough_header() {
+    let h = header(
+        style::API_KEY,
+        r#"{"families":[{"prefix":"fam-","header":"x-family"}],"own":{"header":"x-own"},"passthrough":{"header":"x-caller"}}"#,
+    );
+    let (decoded, raised) = lent(&h, "x-inbound", b"other-key\xff");
+    assert!(decoded.fields.is_empty());
+    assert_eq!(decoded.facts, vec![CACHE_ZERO]);
+    let raised = raised.expect("a note is raised");
+    assert_eq!(raised.number, diag::CREDENTIAL_INVALID_BYTES);
+    assert_eq!(
+        raised.text,
+        "auth credential contains bytes invalid for an HTTP header value (not valid UTF-8); \
+         omitting the credential header. header=x-caller"
+    );
 }
 
 /// An own credential that is not UTF-8 is REFUSED R_CONFIG, naming the field only.
