@@ -214,6 +214,31 @@ fn a_callers_credential_is_presented_in_the_bound_style() {
     assert!(raised.is_none());
 }
 
+/// An `authorization` value shorter than the scheme word, holding only the scheme word, or holding
+/// another scheme is answered, never a panic: only a whole leading `Bearer ` is stripped.
+#[test]
+fn a_callers_authorization_value_without_a_bearer_scheme_is_presented_as_it_came() {
+    let h = header(style::API_KEY, "{}");
+    for (value, presented) in [
+        ("tok", Some("tok")),
+        ("Bearer", Some("Bearer")),
+        ("Basic abc", Some("Basic abc")),
+        ("BearerX", Some("BearerX")),
+        ("Bearer ", None),
+        ("Bearer  \t", None),
+        ("", None),
+    ] {
+        let (decoded, raised) = lent(&h, "authorization", value.as_bytes());
+        let expected: Vec<_> = presented
+            .map(|v| (SET_HEADER, "api-key".to_string(), v.to_string()))
+            .into_iter()
+            .collect();
+        assert_eq!(decoded.fields, expected, "{value:?}");
+        assert_eq!(decoded.facts, vec![CACHE_ZERO], "{value:?}");
+        assert!(raised.is_none(), "{value:?}");
+    }
+}
+
 /// A credential no header value may carry is omitted and raises its declared number, naming the
 /// header and never the bytes; a caller credential that is not UTF-8 says so.
 #[test]
@@ -492,7 +517,7 @@ fn an_instances_debug_never_prints_a_credential() {
 /// The styles (the three of 1.6.0, then `basic`) are exactly those the describe states, each
 /// `STYLE_PER_REQUEST`.
 #[test]
-fn the_style_flags_are_per_request_for_exactly_the_three_styles() {
+fn the_style_flags_are_per_request_for_exactly_the_four_styles() {
     assert_eq!(STYLES, ["bearer", "api-key", "query-key", "basic"]);
     for style in STYLES {
         let mut out = Reply::new();

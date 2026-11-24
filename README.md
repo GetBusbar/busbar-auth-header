@@ -61,7 +61,7 @@ report line and hands the canonical config back to busbar.
 |---|---|---|
 | `header` | `api-key` | the credential header name, an RFC 9110 token. The plugin lowercases the name and refuses message framing, routing and connection-control fields. |
 | `param` | `query-key` | the query parameter name |
-| `user` | `basic` | required username, a nonblank string without a colon |
+| `user` | `basic` | required username, a nonblank string without a colon or an ASCII control character |
 | `families` | `bearer`, `api-key` | `[{prefix, header?, trim_start?}]`: the first row whose `prefix` the credential starts with sets the presentation (no `header` = a bearer) |
 | `own` | `bearer`, `api-key` | `{header?, trim_start?}` controls how an own credential matching no family is presented (no `header` = a bearer) |
 | `passthrough` | `bearer`, `api-key` | `{header?, trim_start?}` controls the same for the caller's credential |

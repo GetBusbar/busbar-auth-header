@@ -34,7 +34,7 @@
           "description": "Query parameter name, checked when the style is bound. Any JSON value passes this schema."
         },
         "user": {
-          "description": "The basic style's user (RFC 7617; non-blank, no colon), checked when the style is bound; the credential is its password. Any JSON value passes this schema."
+          "description": "The basic style's user (RFC 7617; non-blank, no colon or ASCII control character), checked when the style is bound; the credential is its password. Any JSON value passes this schema."
         }
       },
       "additionalProperties": false

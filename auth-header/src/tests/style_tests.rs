@@ -193,6 +193,11 @@ fn an_unknown_style_or_malformed_settings_is_refused() {
         lines(open("kerberos", Some("k"), "{}").0),
         ["settings: outbound auth style `kerberos` is not served by this plugin"]
     );
+    // The style word is escaped like an unknown key: no raw control byte reaches the refusal.
+    assert_eq!(
+        lines(open("ker\u{1b}[2J\nberos", Some("k"), "{}").0),
+        ["settings: outbound auth style `ker\\u{1b}[2J\\nberos` is not served by this plugin"]
+    );
     for other in ["[1]", r#""x""#, "7", "true", "null"] {
         assert_eq!(
             lines(open(BEARER, Some("k"), other).0),
@@ -828,6 +833,21 @@ fn a_basic_user_is_required_nonblank_and_colon_free() {
         ["settings: outbound auth setting `user` must not contain `:` (RFC 7617)"]
     );
     assert!(!refused.concat().contains("secret-ish"));
+    // RFC 7617 §2: no control character (RFC 5234 CTL) in the user-id; the value is never quoted.
+    for user in [
+        r#"al\nice"#,
+        r#"al\u0000ice"#,
+        r#"al\u007fice"#,
+        r#"al\tice"#,
+    ] {
+        let refused = lines(open("basic", Some("pw"), &format!(r#"{{"user":"{user}"}}"#)).0);
+        assert_eq!(
+            refused,
+            ["settings: outbound auth setting `user` must not contain a control character (RFC 7617)"],
+            "{user}"
+        );
+        assert!(!refused.concat().contains("ice"), "{user}");
+    }
     assert_eq!(
         lines(
             open(

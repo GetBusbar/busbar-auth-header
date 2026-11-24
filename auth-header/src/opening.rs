@@ -269,7 +269,8 @@ pub(crate) fn open_binding(style: &str, settings: Option<&[u8]>) -> Result<Opene
         BASIC => BASIC_KEYS,
         other => {
             return Err(refusal(format_args!(
-                "outbound auth style `{other}` is not served by this plugin"
+                "outbound auth style `{}` is not served by this plugin",
+                other.escape_default()
             )))
         }
     };
@@ -314,6 +315,12 @@ fn bind(style: &str, m: &Settings<'_>) -> Result<Binding, Refusal> {
         if user.contains(':') {
             return Err(refusal(format_args!(
                 "outbound auth setting `user` must not contain `:` (RFC 7617)"
+            )));
+        }
+        // RFC 7617 §2: the user-id must not contain a control character (RFC 5234 CTL).
+        if user.bytes().any(|b| b.is_ascii_control()) {
+            return Err(refusal(format_args!(
+                "outbound auth setting `user` must not contain a control character (RFC 7617)"
             )));
         }
         // The own credential is the password, presented in `authorization`; a caller's credential
