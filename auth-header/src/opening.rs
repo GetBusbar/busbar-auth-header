@@ -6,8 +6,8 @@
 //! ([`open_binding`]). Every refusal names a key and never a value.
 //!
 //! It is also the conversion of a 1.5.5 settings bag (round 31, on every load path): `protocol`, a
-//! label such a bag carried beside the header settings, is no setting of any style and is dropped
-//! ([`LEGACY_KEYS`]); the canonical settings are handed back ([`Opened::settled`]).
+//! label such a bag carried beside the header settings, is no setting of any style and is dropped.
+//! The canonical settings are handed back ([`Opened::settled`]).
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
@@ -29,9 +29,8 @@ const BEARER_KEYS: &[&str] = &["families", "own", "passthrough"];
 const QUERY_KEYS: &[&str] = &["param"];
 /// The keys `basic` reads (its header is always `authorization`, its password the credential).
 const BASIC_KEYS: &[&str] = &["user"];
-/// The 1.5.5 settings keys no style holds: dropped on open, whatever their value, before the
-/// settings are judged.
-pub(crate) const LEGACY_KEYS: &[&str] = &["protocol"];
+/// A 1.5.5 settings key dropped on open before the style judges the remaining settings.
+const LEGACY_PROTOCOL: &str = "protocol";
 
 /// One finding that refuses a binding's settings, worded as the `settings:` line it answers.
 type Refusal = String;
@@ -49,9 +48,10 @@ type Settings<'a> = BTreeMap<String, LazyValue<'a>>;
 /// Whether some style reads `key`, or the 1.5.5 conversion drops it.
 #[cfg(test)]
 pub(crate) fn known_key(key: &str) -> bool {
-    [RAW_KEYS, BEARER_KEYS, QUERY_KEYS, BASIC_KEYS, LEGACY_KEYS]
-        .iter()
-        .any(|keys| keys.contains(&key))
+    key == LEGACY_PROTOCOL
+        || [RAW_KEYS, BEARER_KEYS, QUERY_KEYS, BASIC_KEYS]
+            .iter()
+            .any(|keys| keys.contains(&key))
 }
 
 /// The settings object (`{}` when absent).
@@ -178,10 +178,8 @@ fn judge(setting: fmt::Arguments<'_>, p: &mut Presentation) -> Result<(), Refusa
 pub(crate) struct Opened {
     /// The bound style.
     pub(crate) binding: Binding,
-    /// The 1.5.5 keys the settings held and the conversion dropped ([`LEGACY_KEYS`] order).
-    pub(crate) dropped: Vec<&'static str>,
-    /// The canonical settings object (JSON), when anything was dropped: each remaining value as it
-    /// was written. `None`: the settings were canonical.
+    /// The canonical settings object (JSON) after dropping `protocol`, with each remaining value
+    /// preserved as written. `None` when the settings were already canonical.
     pub(crate) settled: Option<String>,
 }
 
@@ -219,17 +217,15 @@ pub(crate) fn canonical_config(out: &mut String, style: &str, secret: Option<u32
     out.push('}');
 }
 
-/// One INFO report line per 1.5.5 key the conversion dropped, naming the key and never its value.
-pub(crate) fn report_dropped(h: &Host, dropped: &[&str]) {
-    for key in dropped {
-        h.log(
-            level::INFO,
-            &format!("settings.{key}: not a setting of any header style; dropped"),
-        );
-    }
+/// Log that the 1.5.5 conversion dropped `protocol`, naming the key and withholding the value.
+pub(crate) fn report_dropped(h: &Host) {
+    h.log(
+        level::INFO,
+        "settings.protocol: not a setting of any header style; dropped",
+    );
 }
 
-/// Bind `style` under `settings`, after the 1.5.5 conversion drops every [`LEGACY_KEYS`] key.
+/// Bind `style` under `settings`, after the 1.5.5 conversion drops `protocol`.
 /// Never touches the network and never sees a credential.
 ///
 /// # Errors
@@ -250,12 +246,7 @@ pub(crate) fn open_binding(style: &str, settings: Option<&[u8]>) -> Result<Opene
             )))
         }
     };
-    let dropped: Vec<&'static str> = LEGACY_KEYS
-        .iter()
-        .copied()
-        .filter(|key| m.remove(*key).is_some())
-        .collect();
-    let m = &m;
+    let dropped_protocol = m.remove(LEGACY_PROTOCOL).is_some();
     let unknown: Vec<Refusal> = m
         .keys()
         .filter(|k| !keys.contains(&k.as_str()))
@@ -264,17 +255,13 @@ pub(crate) fn open_binding(style: &str, settings: Option<&[u8]>) -> Result<Opene
     if !unknown.is_empty() {
         return Err(unknown.join("\n"));
     }
-    let binding = bind(style, m)?;
-    let settled = if dropped.is_empty() {
-        None
+    let binding = bind(style, &m)?;
+    let settled = if dropped_protocol {
+        Some(canonical(&m)?)
     } else {
-        Some(canonical(m)?)
+        None
     };
-    Ok(Opened {
-        binding,
-        dropped,
-        settled,
-    })
+    Ok(Opened { binding, settled })
 }
 
 /// Bind `style` under its judged keys `m`.

@@ -8,18 +8,7 @@
 use crate::cold::{self, Cause};
 use crate::present::{Binding, Family, Mode, Presentation, Presented};
 
-/// The fields as plain pairs, to compare.
-pub(crate) trait Plain {
-    fn plain(&self) -> Vec<(String, String)>;
-}
-
-impl Plain for Vec<(String, String)> {
-    fn plain(&self) -> Vec<(String, String)> {
-        self.clone()
-    }
-}
-
-/// A header binding of `families`, then `own` or `passthrough` by mode, by mode.
+/// A header binding of `families`, then `own` or `passthrough` by mode.
 pub(crate) fn scheme(
     families: Vec<Family>,
     own: Presentation,
