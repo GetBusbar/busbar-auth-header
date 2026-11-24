@@ -8,7 +8,7 @@
 use super::*;
 
 use crate::cold::diag;
-use crate::test_support::{Bound, Plain};
+use crate::test_support::Bound;
 
 /// What a raised diagnostic names, read back from its error number and its line's named values:
 /// the header (a static header, a bearer, a family table), or the query parameter.
@@ -124,7 +124,7 @@ fn a_note_names_the_field_and_a_callers_credential_raises_its_own() {
     let (r, notes) = open(API_KEY, None, families);
     assert!(notes.is_empty());
     let binding = r.expect("the binding opens keyless");
-    assert!(binding.passthrough("fam-a03-bad\nkey").plain().is_empty());
+    assert!(binding.passthrough("fam-a03-bad\nkey").is_empty());
     assert_eq!(
         binding.passthrough_note("fam-a03-bad\nkey").map(Note::of),
         Some(Note::Family("x-api-key".to_string()))
@@ -138,16 +138,13 @@ fn a_note_names_the_field_and_a_callers_credential_raises_its_own() {
 fn a_style_with_no_own_credential_still_presents_the_callers() {
     let (r, _) = open(API_KEY, None, "{}");
     let binding = r.expect("the binding opens keyless");
-    assert!(
-        binding.own().plain().is_empty(),
-        "no own credential: no own header"
-    );
+    assert!(binding.own().is_empty(), "no own credential: no own header");
     assert_eq!(
-        binding.passthrough("caller-key").plain(),
+        binding.passthrough("caller-key"),
         vec![("api-key".to_string(), "caller-key".to_string())]
     );
     assert!(
-        binding.passthrough("").plain().is_empty(),
+        binding.passthrough("").is_empty(),
         "a tokenless caller: no header"
     );
 }
@@ -159,7 +156,7 @@ fn passthrough_honours_the_family_table_too() {
     let (r, _) = open(API_KEY, None, table);
     let binding = r.expect("the binding opens");
     assert_eq!(
-        binding.passthrough("fam-b01-xyz").plain(),
+        binding.passthrough("fam-b01-xyz"),
         vec![(
             "authorization".to_string(),
             "Bearer fam-b01-xyz".to_string()
@@ -167,7 +164,7 @@ fn passthrough_honours_the_family_table_too() {
         "the family wins over the passthrough default"
     );
     assert_eq!(
-        binding.passthrough("other").plain(),
+        binding.passthrough("other"),
         vec![("x-api-key".to_string(), "other".to_string())]
     );
 }
@@ -181,11 +178,11 @@ fn own_and_passthrough_presentations_stay_distinct() {
         .0
         .expect("the binding opens");
     assert_eq!(
-        binding.own().plain(),
+        binding.own(),
         vec![("x-own".to_string(), "op-key".to_string())]
     );
     assert_eq!(
-        binding.passthrough("caller-key").plain(),
+        binding.passthrough("caller-key"),
         vec![("x-caller".to_string(), "caller-key".to_string())]
     );
 }
@@ -258,18 +255,15 @@ fn an_unknown_style_or_malformed_settings_is_refused() {
 fn the_query_style_presents_a_query_parameter() {
     let b = open(QUERY_KEY, Some("gem-1"), "{}").0.expect("opens");
     assert!(b.query());
-    assert_eq!(b.own().plain(), &[("key".to_string(), "gem-1".to_string())]);
+    assert_eq!(b.own(), &[("key".to_string(), "gem-1".to_string())]);
     assert_eq!(
-        b.passthrough("caller-1").plain(),
+        b.passthrough("caller-1"),
         vec![("key".to_string(), "caller-1".to_string())]
     );
     let named = open(QUERY_KEY, Some("gem-1"), r#"{"param":"api_key"}"#)
         .0
         .expect("opens");
-    assert_eq!(
-        named.own().plain(),
-        &[("api_key".to_string(), "gem-1".to_string())]
-    );
+    assert_eq!(named.own(), &[("api_key".to_string(), "gem-1".to_string())]);
     for style in [BEARER, API_KEY] {
         assert!(
             !open(style, Some("k"), "{}").0.expect("opens").query(),
@@ -338,7 +332,7 @@ fn a_mixed_case_header_name_is_presented_lower_case_as_in_1_5_5() {
         .0
         .expect("the binding opens");
     assert_eq!(
-        binding.passthrough("other").plain(),
+        binding.passthrough("other"),
         vec![("x-pass-key".to_string(), "other".to_string())]
     );
 }
@@ -424,8 +418,7 @@ fn an_unknown_settings_key_is_refused_by_name() {
 }
 
 /// A 1.5.5 bag's `protocol` is dropped whatever its value, before the settings are judged: the
-/// binding opens, the key is named in `dropped`, and the canonical settings hold every other value
-/// as written.
+/// binding opens and the canonical settings hold every other value as written.
 #[test]
 fn a_legacy_protocol_is_dropped_and_the_settings_are_settled() {
     for (style, settings, canonical) in [
@@ -439,11 +432,9 @@ fn a_legacy_protocol_is_dropped_and_the_settings_are_settled() {
         ),
     ] {
         let opened = open_binding(style, Some(settings.as_bytes())).expect("opens");
-        assert_eq!(opened.dropped, ["protocol"], "{settings}");
         assert_eq!(opened.settled.as_deref(), Some(canonical), "{settings}");
     }
     let opened = open_binding(API_KEY, Some(br#"{"header":"x-api-key"}"#)).expect("opens");
-    assert!(opened.dropped.is_empty());
     assert_eq!(opened.settled, None, "a canonical bag is a fixed point");
     // Every other key is still judged after the drop.
     assert_eq!(
@@ -475,9 +466,9 @@ fn a_nonblank_credential_keeps_its_bytes_unless_its_raw_trim_is_selected() {
     ] {
         let (b, _) = open(style, Some(" \t sk-1 \t "), settings);
         let b = b.expect("opens");
-        assert_eq!(b.own().plain(), pair(name, own), "own {style} {settings}");
+        assert_eq!(b.own(), pair(name, own), "own {style} {settings}");
         assert_eq!(
-            b.passthrough("\t sk-1  ").plain(),
+            b.passthrough("\t sk-1  "),
             pair(name, caller),
             "passthrough {style} {settings}"
         );
@@ -624,7 +615,7 @@ fn framing_and_routing_fields_are_not_credential_carriers_in_any_presentation() 
         let settings = sonic_rs::json!({"header":name}).to_string();
         let binding = open(API_KEY, Some("safe-key"), &settings).0.unwrap();
         assert_eq!(
-            binding.own().plain(),
+            binding.own(),
             [(name.to_ascii_lowercase(), "safe-key".to_string())]
         );
     }
@@ -648,19 +639,16 @@ fn unicode_whitespace_removed_by_the_selected_raw_trim_is_absence_not_invalid_by
         assert!(binding.passthrough_note(whitespace).is_none());
     }
     let binding = open(API_KEY, Some("\u{2003}sk-key"), r#"{"own":{"header":"x-key","trim_start":true},"passthrough":{"header":"x-key","trim_start":true}}"#).0.unwrap();
+    assert_eq!(binding.own(), [("x-key".to_string(), "sk-key".to_string())]);
     assert_eq!(
-        binding.own().plain(),
-        [("x-key".to_string(), "sk-key".to_string())]
-    );
-    assert_eq!(
-        binding.passthrough("\u{2003}sk-key").plain(),
+        binding.passthrough("\u{2003}sk-key"),
         [("x-key".to_string(), "sk-key".to_string())]
     );
     let retained = open(API_KEY, Some("\u{2003}sk-key"), r#"{"header":"x-key"}"#)
         .0
         .unwrap();
     assert_eq!(
-        retained.own().plain(),
+        retained.own(),
         [("x-key".to_string(), "\u{2003}sk-key".to_string())]
     );
 }

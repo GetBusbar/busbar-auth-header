@@ -457,7 +457,6 @@ fn a_legacy_config_settles_with_its_style_secret_handle_and_settings() {
         }
     }"#;
     let h = Header::from_config(legacy).expect("the legacy instance opens");
-    assert_eq!(h.dropped, ["protocol"]);
     let canonical = h.canonical.as_deref().expect("the config settles");
     let parsed: serde_json::Value = serde_json::from_str(canonical).expect("valid settled JSON");
     assert_eq!(
@@ -475,7 +474,6 @@ fn a_legacy_config_settles_with_its_style_secret_handle_and_settings() {
 
     let reopened = Header::from_config(canonical.as_bytes()).expect("the settled instance opens");
     assert_eq!(reopened.secret.map(|s| s.0), Some(48129));
-    assert!(reopened.dropped.is_empty());
     assert_eq!(
         reopened.canonical, None,
         "the settled config is a fixed point"

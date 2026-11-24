@@ -68,7 +68,7 @@ fn a_diagnostic_names_only_the_field() {
     ] {
         let h = opened(config);
         for credential in ["fam-k", "other"] {
-            let presentation = h.binding.presentation(credential, Mode::Own);
+            let (presentation, _) = h.binding.presentation(credential, Mode::Own);
             for cause in [crate::cold::Cause::InvalidByte, crate::cold::Cause::NotUtf8] {
                 let (_, text) = crate::cold::line(&h.binding, presentation, cause);
                 assert!(!text.contains("protocol"), "{config}: {text}");
