@@ -116,17 +116,15 @@ pub enum Presented<'a> {
 /// custody on every call, the caller's is lent with the call.
 #[derive(Debug)]
 pub struct Binding {
-    /// The credential-family table, in precedence order (may be empty).
-    pub(crate) families: Vec<Family>,
+    /// Each family prefix, with its first row's position and presentation.
+    pub(crate) families: BTreeMap<String, (usize, Presentation)>,
     /// How an own credential that matches no family is presented.
     pub(crate) own: Presentation,
     /// How a forwarded caller credential that matches no family is presented.
-    pub(crate) passthrough: Presentation,
+    /// Absent when both modes use the same presentation.
+    pub(crate) passthrough: Option<Presentation>,
     /// Whether the field is a query parameter ([`QUERY_KEY`]), not a header.
     pub(crate) query: bool,
-    /// Each family prefix, to the first row (precedence order) that carries it: built once when the
-    /// instance opens, so a call finds its row by key, never by scanning the table.
-    pub(crate) index: BTreeMap<String, usize>,
     /// The byte length of the longest family prefix: no longer probe can match a row.
     pub(crate) longest: usize,
     /// [`BASIC`]'s user: the own credential is its password, presented as
@@ -138,20 +136,32 @@ impl Binding {
     /// How `credential` is presented in `mode`: the first credential-family row whose prefix the
     /// credential (leading whitespace trimmed) starts with, else the presentation for the mode.
     pub(crate) fn presentation(&self, credential: &str, mode: Mode) -> &Presentation {
-        let trimmed = credential.trim_start();
-        // Every prefix of the credential, on a char boundary and no longer than the longest family
-        // prefix, is one probe of the index; the lowest row among the hits is first in precedence.
-        let row = core::iter::once(0)
-            .chain(trimmed.char_indices().map(|(at, c)| at + c.len_utf8()))
-            .take_while(|&end| end <= self.longest)
-            .filter_map(|end| trimmed.get(..end).and_then(|probe| self.index.get(probe)))
-            .min();
-        match row.and_then(|&row| self.families.get(row)) {
-            Some(family) => &family.presented,
-            None => match mode {
-                Mode::Own => &self.own,
-                Mode::Passthrough => &self.passthrough,
-            },
+        if !self.families.is_empty() {
+            let trimmed = credential.trim_start();
+            // Probe nonempty prefixes on char boundaries. The lowest matching row wins.
+            let ends = trimmed
+                .char_indices()
+                .map(|(at, c)| at + c.len_utf8())
+                .take_while(|&end| end <= self.longest);
+            let mut best = None;
+            for end in ends {
+                let Some((row, presentation)) = self.families.get(&trimmed[..end]) else {
+                    continue;
+                };
+                if *row == 0 {
+                    return presentation;
+                }
+                if best.is_none_or(|(first, _)| *row < first) {
+                    best = Some((*row, presentation));
+                }
+            }
+            if let Some((_, presentation)) = best {
+                return presentation;
+            }
+        }
+        match mode {
+            Mode::Own => &self.own,
+            Mode::Passthrough => self.passthrough.as_ref().unwrap_or(&self.own),
         }
     }
 
@@ -164,7 +174,7 @@ impl Binding {
         emit: impl FnOnce(&str, &[u8]),
     ) -> Presented<'_> {
         // Blank but for optional whitespace (SP and HTAB, RFC 9110 §5.6.3) is no credential.
-        if credential.trim_matches([' ', '\t']).is_empty() {
+        if credential.trim_start_matches([' ', '\t']).is_empty() {
             return Presented::Absent;
         }
         let presentation = self.presentation(credential, mode);

@@ -25,12 +25,12 @@ pub(crate) fn scheme(
     own: Presentation,
     passthrough: Presentation,
 ) -> Binding {
-    crate::opening::indexed(families, own, passthrough, false)
+    crate::opening::indexed(families, own, Some(passthrough), false)
 }
 
 /// A header binding of the same presentation whatever the credential or mode.
 pub(crate) fn uniform(p: Presentation) -> Binding {
-    scheme(Vec::new(), p.clone(), p)
+    crate::opening::indexed(Vec::new(), p, None, false)
 }
 
 impl Binding {
