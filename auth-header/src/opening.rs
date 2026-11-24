@@ -288,13 +288,7 @@ fn bind(style: &str, m: &Settings<'_>) -> Result<Binding, Refusal> {
                 "outbound auth setting `param` is not a query parameter name"
             )));
         }
-        let presentation = Presentation::raw(param);
-        return Ok(indexed(
-            Vec::new(),
-            presentation.clone(),
-            presentation,
-            true,
-        ));
+        return Ok(indexed(Vec::new(), Presentation::raw(param), None, true));
     }
     if style == BASIC {
         // RFC 7617 §2: the user-id ends at the first colon, so a user holding one cannot be sent.
@@ -310,12 +304,7 @@ fn bind(style: &str, m: &Settings<'_>) -> Result<Binding, Refusal> {
         }
         // The own credential is the password, presented in `authorization`; a caller's credential
         // forwards as a bearer.
-        let mut binding = indexed(
-            Vec::new(),
-            Presentation::BEARER,
-            Presentation::BEARER,
-            false,
-        );
+        let mut binding = indexed(Vec::new(), Presentation::BEARER, None, false);
         binding.user = Some(user);
         return Ok(binding);
     }
@@ -340,46 +329,41 @@ fn bind(style: &str, m: &Settings<'_>) -> Result<Binding, Refusal> {
         }
         judge(format_args!("families[{i}]"), &mut family.presented)?;
     }
-    let own = match field::<Presentation>(m, "own")? {
-        Some(mut own) => {
-            judge(format_args!("own"), &mut own)?;
-            own
-        }
-        None => default.clone(),
-    };
-    let passthrough = match field::<Presentation>(m, "passthrough")? {
-        Some(mut passthrough) => {
-            judge(format_args!("passthrough"), &mut passthrough)?;
-            passthrough
-        }
-        None => default,
+    let mut own = field::<Presentation>(m, "own")?;
+    if let Some(presentation) = &mut own {
+        judge(format_args!("own"), presentation)?;
+    }
+    let mut passthrough = field::<Presentation>(m, "passthrough")?;
+    if let Some(presentation) = &mut passthrough {
+        judge(format_args!("passthrough"), presentation)?;
+    }
+    let (own, passthrough) = match own {
+        Some(own) => (own, Some(passthrough.unwrap_or(default))),
+        None => (default, passthrough),
     };
     Ok(indexed(families, own, passthrough, false))
 }
 
-/// A [`Binding`] of `families` (in precedence order) with its prefix index: each prefix to the first
-/// row that carries it, and the longest prefix's byte length, so a call finds its row by key.
+/// Index `families` by prefix, keeping the first row for each prefix and the longest prefix length.
 pub(crate) fn indexed(
     families: Vec<Family>,
     own: Presentation,
-    passthrough: Presentation,
+    passthrough: Option<Presentation>,
     query: bool,
 ) -> Binding {
-    let mut index = BTreeMap::new();
-    for (row, family) in families.iter().enumerate() {
-        index.entry(family.prefix.clone()).or_insert(row);
+    let mut by_prefix = BTreeMap::new();
+    let mut longest = 0;
+    for (row, family) in families.into_iter().enumerate() {
+        longest = longest.max(family.prefix.len());
+        by_prefix
+            .entry(family.prefix)
+            .or_insert((row, family.presented));
     }
-    let longest = families
-        .iter()
-        .map(|family| family.prefix.len())
-        .max()
-        .unwrap_or(0);
     Binding {
-        families,
+        families: by_prefix,
         own,
         passthrough,
         query,
-        index,
         longest,
         user: None,
     }

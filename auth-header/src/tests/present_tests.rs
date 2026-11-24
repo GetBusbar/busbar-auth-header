@@ -113,22 +113,26 @@ fn header_value_rule_is_the_header_value_type_rule() {
 /// credential of neither family by the mode — own as `x-api-key`, a caller's as a bearer.
 fn family_scheme() -> Binding {
     scheme(
-        vec![
-            Family {
-                prefix: "sk-ant-api".to_string(),
-                presented: Presentation {
-                    header: Some("x-api-key".to_string()),
-                    trim_start: true,
-                },
-            },
-            Family {
-                prefix: "sk-ant-oat".to_string(),
-                presented: Presentation::BEARER,
-            },
-        ],
+        family_rows(),
         Presentation::raw("x-api-key"),
         Presentation::BEARER,
     )
+}
+
+fn family_rows() -> Vec<Family> {
+    vec![
+        Family {
+            prefix: "sk-ant-api".to_string(),
+            presented: Presentation {
+                header: Some("x-api-key".to_string()),
+                trim_start: true,
+            },
+        },
+        Family {
+            prefix: "sk-ant-oat".to_string(),
+            presented: Presentation::BEARER,
+        },
+    ]
 }
 
 #[test]
@@ -163,18 +167,26 @@ fn a_family_table_presents_by_prefix_then_by_mode() {
     );
 }
 
-/// Overlapping rows: the first matching row wins, not the most specific or the last.
+/// Overlapping and duplicate prefixes keep the first matching row.
 #[test]
 fn the_first_matching_family_row_wins() {
     let s = scheme(
         vec![
             Family {
-                prefix: "sk-".to_string(),
+                prefix: "sk-é".to_string(),
                 presented: Presentation::BEARER,
             },
             Family {
-                prefix: "sk-ant-".to_string(),
+                prefix: "sk-".to_string(),
                 presented: Presentation::raw("x-api-key"),
+            },
+            Family {
+                prefix: "sk-ant-".to_string(),
+                presented: Presentation::raw("x-narrow"),
+            },
+            Family {
+                prefix: "sk-".to_string(),
+                presented: Presentation::raw("x-duplicate"),
             },
         ],
         Presentation::raw("x-own"),
@@ -182,8 +194,13 @@ fn the_first_matching_family_row_wins() {
     );
     assert_eq!(
         s.fields("sk-ant-x", Mode::Own).plain(),
-        vec![("authorization".to_string(), "Bearer sk-ant-x".to_string())],
-        "the broader first row wins over the narrower later one"
+        vec![("x-api-key".to_string(), "sk-ant-x".to_string())],
+        "the broader first match wins over the narrower and duplicate rows"
+    );
+    assert_eq!(
+        s.fields("sk-éx", Mode::Own).plain(),
+        vec![("authorization".to_string(), "Bearer sk-éx".to_string())],
+        "the narrower first match wins even when the broader prefix is probed first"
     );
 }
 
@@ -194,7 +211,7 @@ fn a_family_table_reads_from_settings_json() {
         r#"[{"prefix":"sk-ant-api","header":"x-api-key","trim_start":true},{"prefix":"sk-ant-oat"}]"#,
     )
     .expect("the family table parses");
-    assert_eq!(families, family_scheme().families);
+    assert_eq!(families, family_rows());
 }
 
 #[test]
