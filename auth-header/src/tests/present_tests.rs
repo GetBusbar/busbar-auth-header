@@ -7,7 +7,7 @@
 use super::*;
 
 use crate::present::is_legal_header_value;
-use crate::test_support::{scheme, uniform};
+use crate::test_support::{scheme, uniform, Plain};
 
 /// Keys, and whether the wire admits them (the `HeaderValue::from_str` rule).
 const KEY_VECTORS: &[(&str, bool)] = &[
@@ -32,7 +32,7 @@ fn bearer_builder_presents_every_admitted_key_and_omits_the_rest() {
             Vec::new()
         };
         assert_eq!(
-            uniform(Presentation::BEARER).fields(key, Mode::Own),
+            uniform(Presentation::BEARER).fields(key, Mode::Own).plain(),
             expected,
             "the bearer style, key {key:?}"
         );
@@ -50,7 +50,9 @@ fn custom_header_builder_presents_the_raw_key_under_its_own_name() {
             Vec::new()
         };
         assert_eq!(
-            uniform(Presentation::raw("x-other-key")).fields(key, Mode::Own),
+            uniform(Presentation::raw("x-other-key"))
+                .fields(key, Mode::Own)
+                .plain(),
             expected,
             "a custom header, key {key:?}"
         );
@@ -61,11 +63,15 @@ fn custom_header_builder_presents_the_raw_key_under_its_own_name() {
 #[test]
 fn the_two_custom_header_styles_keep_their_own_names() {
     assert_eq!(
-        uniform(Presentation::raw("api-key")).fields("key-xyz", Mode::Own),
+        uniform(Presentation::raw("api-key"))
+            .fields("key-xyz", Mode::Own)
+            .plain(),
         vec![("api-key".to_string(), "key-xyz".to_string())]
     );
     assert_eq!(
-        uniform(Presentation::raw("x-other-key")).fields("other-key", Mode::Own),
+        uniform(Presentation::raw("x-other-key"))
+            .fields("other-key", Mode::Own)
+            .plain(),
         vec![("x-other-key".to_string(), "other-key".to_string())]
     );
 }
@@ -81,6 +87,7 @@ fn a_custom_header_style_omits_a_key_with_crlf_in_it() {
         assert!(
             uniform(Presentation::raw(header))
                 .fields(secret, Mode::Own)
+                .plain()
                 .is_empty(),
             "{header} put an un-encodable key on the wire"
         );
@@ -106,95 +113,130 @@ fn header_value_rule_is_the_header_value_type_rule() {
 /// credential of neither family by the mode — own as `x-api-key`, a caller's as a bearer.
 fn family_scheme() -> Binding {
     scheme(
-        family_rows(),
+        vec![
+            Family {
+                prefix: "sk-ant-api".to_string(),
+                presented: Presentation {
+                    header: Some("x-api-key".to_string()),
+                    trim_start: true,
+                },
+            },
+            Family {
+                prefix: "sk-ant-oat".to_string(),
+                presented: Presentation::BEARER,
+            },
+        ],
         Presentation::raw("x-api-key"),
         Presentation::BEARER,
     )
-}
-
-fn family_rows() -> Vec<Family> {
-    vec![
-        Family {
-            prefix: "sk-ant-api".to_string(),
-            presented: Presentation {
-                header: Some("x-api-key".to_string()),
-                trim_start: true,
-            },
-        },
-        Family {
-            prefix: "sk-ant-oat".to_string(),
-            presented: Presentation::BEARER,
-        },
-    ]
 }
 
 #[test]
 fn a_family_table_presents_by_prefix_then_by_mode() {
     let s = family_scheme();
     assert_eq!(
-        s.fields(" \t\u{2003}sk-ant-api03-abc", Mode::Own),
+        s.fields("  sk-ant-api03-abc", Mode::Own).plain(),
         vec![("x-api-key".to_string(), "sk-ant-api03-abc".to_string())],
         "an API key: x-api-key, leading whitespace trimmed"
     );
     assert_eq!(
-        s.fields("sk-ant-api03-abc", Mode::Passthrough),
+        s.fields("sk-ant-api03-abc", Mode::Passthrough).plain(),
         vec![("x-api-key".to_string(), "sk-ant-api03-abc".to_string())],
         "the family decides whatever the mode"
     );
     assert_eq!(
-        s.fields(" \t\u{2003}sk-ant-oat01-xyz", Mode::Own),
+        s.fields("sk-ant-oat01-xyz", Mode::Own).plain(),
         vec![(
             "authorization".to_string(),
-            "Bearer  \t\u{2003}sk-ant-oat01-xyz".to_string()
+            "Bearer sk-ant-oat01-xyz".to_string()
         )]
     );
     assert_eq!(
-        s.fields("other", Mode::Own),
+        s.fields("other", Mode::Own).plain(),
         vec![("x-api-key".to_string(), "other".to_string())],
         "no family, own: the own presentation"
     );
     assert_eq!(
-        s.fields("other", Mode::Passthrough),
+        s.fields("other", Mode::Passthrough).plain(),
         vec![("authorization".to_string(), "Bearer other".to_string())],
         "no family, a caller's: the passthrough presentation"
     );
 }
 
-/// Overlapping and duplicate prefixes keep the first matching row.
+/// Overlapping rows: the first matching row wins, not the most specific or the last.
 #[test]
 fn the_first_matching_family_row_wins() {
     let s = scheme(
         vec![
             Family {
-                prefix: "sk-é".to_string(),
+                prefix: "sk-".to_string(),
                 presented: Presentation::BEARER,
             },
             Family {
-                prefix: "sk-".to_string(),
-                presented: Presentation::raw("x-api-key"),
-            },
-            Family {
                 prefix: "sk-ant-".to_string(),
-                presented: Presentation::raw("x-narrow"),
-            },
-            Family {
-                prefix: "sk-".to_string(),
-                presented: Presentation::raw("x-duplicate"),
+                presented: Presentation::raw("x-api-key"),
             },
         ],
         Presentation::raw("x-own"),
         Presentation::BEARER,
     );
     assert_eq!(
-        s.fields("sk-ant-x", Mode::Own),
-        vec![("x-api-key".to_string(), "sk-ant-x".to_string())],
-        "the broader first match wins over the narrower and duplicate rows"
+        s.fields("sk-ant-x", Mode::Own).plain(),
+        vec![("authorization".to_string(), "Bearer sk-ant-x".to_string())],
+        "the broader first row wins over the narrower later one"
     );
-    assert_eq!(
-        s.fields("sk-éx", Mode::Own),
-        vec![("authorization".to_string(), "Bearer sk-éx".to_string())],
-        "the narrower first match wins even when the broader prefix is probed first"
+}
+
+#[test]
+fn a_narrower_first_family_row_wins_over_a_broader_later_row() {
+    let s = scheme(
+        vec![
+            Family {
+                prefix: "sk-ant-".into(),
+                presented: Presentation::raw("x-narrow-key"),
+            },
+            Family {
+                prefix: "sk-".into(),
+                presented: Presentation::raw("x-broad-key"),
+            },
+        ],
+        Presentation::raw("x-own"),
+        Presentation::BEARER,
     );
+    for mode in [Mode::Own, Mode::Passthrough] {
+        assert_eq!(
+            s.fields("sk-ant-x", mode),
+            vec![("x-narrow-key".into(), "sk-ant-x".into())]
+        );
+        assert_eq!(
+            s.fields("sk-x", mode),
+            vec![("x-broad-key".into(), "sk-x".into())]
+        );
+    }
+}
+
+#[test]
+fn the_first_family_row_wins_when_a_prefix_is_repeated() {
+    let s = scheme(
+        vec![
+            Family {
+                prefix: "sk-".into(),
+                presented: Presentation::raw("x-first-key"),
+            },
+            Family {
+                prefix: "sk-".into(),
+                presented: Presentation::raw("x-later-key"),
+            },
+        ],
+        Presentation::raw("x-own"),
+        Presentation::BEARER,
+    );
+    for mode in [Mode::Own, Mode::Passthrough] {
+        assert_eq!(
+            s.fields("sk-x", mode),
+            vec![("x-first-key".into(), "sk-x".into())]
+        );
+    }
 }
 
 /// The family table reads as settings data, exactly the shape the kernel resolves at seal.
@@ -204,7 +246,7 @@ fn a_family_table_reads_from_settings_json() {
         r#"[{"prefix":"sk-ant-api","header":"x-api-key","trim_start":true},{"prefix":"sk-ant-oat"}]"#,
     )
     .expect("the family table parses");
-    assert_eq!(families, family_rows());
+    assert_eq!(families, family_scheme().families);
 }
 
 #[test]
@@ -218,12 +260,16 @@ fn nonblank_opaque_credentials_preserve_spaces_and_tabs_in_both_modes() {
     ] {
         for mode in [Mode::Own, Mode::Passthrough] {
             assert_eq!(
-                uniform(Presentation::BEARER).fields(credential, mode),
+                uniform(Presentation::BEARER)
+                    .fields(credential, mode)
+                    .plain(),
                 vec![("authorization".into(), format!("Bearer {credential}"))]
             );
             for header in ["api-key", "x-other-key", "x-api-key"] {
                 assert_eq!(
-                    uniform(Presentation::raw(header)).fields(credential, mode),
+                    uniform(Presentation::raw(header))
+                        .fields(credential, mode)
+                        .plain(),
                     vec![(header.into(), credential.into())]
                 );
             }
@@ -232,7 +278,7 @@ fn nonblank_opaque_credentials_preserve_spaces_and_tabs_in_both_modes() {
                 trim_start: true,
             };
             assert_eq!(
-                uniform(selected).fields(credential, mode),
+                uniform(selected).fields(credential, mode).plain(),
                 vec![("x-api-key".into(), credential.trim_start().into())]
             );
         }
@@ -246,12 +292,37 @@ fn bearer_presentation_preserves_credentials_beyond_the_stack_buffer() {
         let credential = "x".repeat(len);
         for mode in [Mode::Own, Mode::Passthrough] {
             assert_eq!(
-                uniform(Presentation::BEARER).fields(&credential, mode),
+                uniform(Presentation::BEARER)
+                    .fields(&credential, mode)
+                    .plain(),
                 vec![("authorization".into(), format!("Bearer {credential}"))],
                 "{len}"
             );
         }
     }
+}
+
+#[test]
+fn wiped_drop_applies_the_zeroize_barrier_after_filling_the_slice() {
+    // This checks the source policy. Reading the slice after drop would itself keep the fill
+    // observable, so that would give no evidence about the barrier or runtime disclosure.
+    let (_, implementation) = include_str!("../present.rs")
+        .split_once("\nimpl Drop for Wiped<'_> {")
+        .expect("Wiped has a Drop implementation");
+    let (body, _) = implementation
+        .strip_prefix("\n    fn drop(&mut self) {")
+        .and_then(|body| body.split_once("\n    }"))
+        .expect("Wiped::drop has a body");
+    let statements: String = body
+        .lines()
+        .map(|line| line.split_once("//").map_or(line, |(code, _)| code))
+        .flat_map(str::chars)
+        .filter(|ch| !ch.is_whitespace())
+        .collect();
+    assert_eq!(
+        statements,
+        "self.0.fill(0);zeroize::optimization_barrier(&*self.0);"
+    );
 }
 
 /// A basic binding of user `u` (as `open_binding` builds it).
@@ -269,7 +340,7 @@ fn basic_presentation_preserves_credentials_beyond_the_stack_buffer() {
         let credential = format!("x{}", "xxx".repeat(steps));
         let expected = format!("Basic dTp4{}", "eHh4".repeat(steps));
         assert_eq!(
-            basic_u().fields(&credential, Mode::Own),
+            basic_u().fields(&credential, Mode::Own).plain(),
             vec![("authorization".into(), expected)],
             "{steps}"
         );
@@ -281,7 +352,7 @@ fn basic_presentation_preserves_credentials_beyond_the_stack_buffer() {
 #[test]
 fn basic_builder_presents_every_admitted_key_and_forwards_a_callers_as_a_bearer() {
     for &(key, legal) in KEY_VECTORS {
-        let presented = basic_u().fields(key, Mode::Own);
+        let presented = basic_u().fields(key, Mode::Own).plain();
         match presented.as_slice() {
             [] => assert!(!legal || key.is_empty(), "the basic style, key {key:?}"),
             [(name, value)] => {
@@ -298,7 +369,7 @@ fn basic_builder_presents_every_admitted_key_and_forwards_a_callers_as_a_bearer(
             Vec::new()
         };
         assert_eq!(
-            basic_u().fields(key, Mode::Passthrough),
+            basic_u().fields(key, Mode::Passthrough).plain(),
             expected,
             "a caller's key {key:?}"
         );

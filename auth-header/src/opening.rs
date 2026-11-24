@@ -6,8 +6,8 @@
 //! ([`open_binding`]). Every refusal names a key and never a value.
 //!
 //! It is also the conversion of a 1.5.5 settings bag (round 31, on every load path): `protocol`, a
-//! label such a bag carried beside the header settings, is no setting of any style and is dropped.
-//! The canonical settings are handed back ([`Opened::settled`]).
+//! label such a bag carried beside the header settings, is no setting of any style and is dropped
+//! ([`LEGACY_KEYS`]); the canonical settings are handed back ([`Opened::settled`]).
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
@@ -29,8 +29,9 @@ const BEARER_KEYS: &[&str] = &["families", "own", "passthrough"];
 const QUERY_KEYS: &[&str] = &["param"];
 /// The keys `basic` reads (its header is always `authorization`, its password the credential).
 const BASIC_KEYS: &[&str] = &["user"];
-/// A 1.5.5 settings key dropped on open before the style judges the remaining settings.
-const LEGACY_PROTOCOL: &str = "protocol";
+/// The 1.5.5 settings keys no style holds: dropped on open, whatever their value, before the
+/// settings are judged.
+pub(crate) const LEGACY_KEYS: &[&str] = &["protocol"];
 
 /// One finding that refuses a binding's settings, worded as the `settings:` line it answers.
 type Refusal = String;
@@ -48,10 +49,9 @@ type Settings<'a> = BTreeMap<String, LazyValue<'a>>;
 /// Whether some style reads `key`, or the 1.5.5 conversion drops it.
 #[cfg(test)]
 pub(crate) fn known_key(key: &str) -> bool {
-    key == LEGACY_PROTOCOL
-        || [RAW_KEYS, BEARER_KEYS, QUERY_KEYS, BASIC_KEYS]
-            .iter()
-            .any(|keys| keys.contains(&key))
+    [RAW_KEYS, BEARER_KEYS, QUERY_KEYS, BASIC_KEYS, LEGACY_KEYS]
+        .iter()
+        .any(|keys| keys.contains(&key))
 }
 
 /// The settings object (`{}` when absent).
@@ -71,23 +71,50 @@ fn object(settings: Option<&[u8]>) -> Result<Settings<'_>, Refusal> {
     })
 }
 
-/// The words a value-level decode failure may show: serde's own for a missing or unknown field (they
-/// name a key, never a value), else the class only. The decoder's text can quote a value, so it is
-/// withheld, and no document position is named.
+/// A safe decode refusal: the error class, or serde's missing or unknown field message with any
+/// control characters escaped. The decoder's input fragment and position are withheld.
 #[cold]
-pub(crate) fn data_words(e: &sonic_rs::Error) -> Cow<'static, str> {
-    let mut text = e.to_string();
-    let cut = text
-        .find(" at line ")
-        .or_else(|| text.find(" at position "))
-        .unwrap_or(text.len());
-    let words = &text[..cut];
-    if words.starts_with("missing field `") || words.starts_with("unknown field `") {
-        text.truncate(cut);
-        Cow::Owned(text)
-    } else {
-        Cow::Borrowed("a field is missing or has the wrong type (the decoder's text is withheld)")
+pub(crate) fn decode_words(e: &sonic_rs::Error) -> Cow<'static, str> {
+    const WRONG_FIELD: &str =
+        "a field is missing or has the wrong type (the decoder's text is withheld)";
+    if e.is_syntax() || e.is_eof() {
+        return Cow::Borrowed("it is not well-formed JSON (the decoder's text is withheld)");
     }
+
+    let mut text = e.to_string();
+    if !(text.starts_with("missing field `") || text.starts_with("unknown field `")) {
+        return Cow::Borrowed(WRONG_FIELD);
+    }
+
+    if e.line() != 0 {
+        // A field name can contain position-like text. Match the parser's actual position and
+        // its display suffix, starting from the end of the message.
+        let position = format!(" at line {} column {}", e.line(), e.column());
+        let cut = text
+            .rmatch_indices(position.as_str())
+            .find_map(|(at, pos)| {
+                let tail = &text[at + pos.len()..];
+                (tail.is_empty() || tail.starts_with("\n\n\t")).then_some(at)
+            });
+        let Some(cut) = cut else {
+            return Cow::Borrowed(WRONG_FIELD);
+        };
+        text.truncate(cut);
+    }
+
+    let must_escape = |ch: char| ch.is_control() || matches!(ch, '\u{2028}' | '\u{2029}');
+    if !text.chars().any(must_escape) {
+        return Cow::Owned(text);
+    }
+    let mut escaped = String::with_capacity(text.len());
+    for ch in text.chars() {
+        if must_escape(ch) {
+            escaped.extend(ch.escape_default());
+        } else {
+            escaped.push(ch);
+        }
+    }
+    Cow::Owned(escaped)
 }
 
 /// `key`'s value, read as `T`: absent (or null) is `None`.
@@ -97,7 +124,7 @@ fn field<T: DeserializeOwned>(m: &Settings<'_>, key: &str) -> Result<Option<T>, 
         Some(raw) => sonic_rs::from_str(raw).map(Some).map_err(|e| {
             refusal(format_args!(
                 "outbound auth setting `{key}` is invalid: {}",
-                data_words(&e)
+                decode_words(&e)
             ))
         }),
     }
@@ -178,8 +205,10 @@ fn judge(setting: fmt::Arguments<'_>, p: &mut Presentation) -> Result<(), Refusa
 pub(crate) struct Opened {
     /// The bound style.
     pub(crate) binding: Binding,
-    /// The canonical settings object (JSON) after dropping `protocol`, with each remaining value
-    /// preserved as written. `None` when the settings were already canonical.
+    /// The 1.5.5 keys the settings held and the conversion dropped ([`LEGACY_KEYS`] order).
+    pub(crate) dropped: Vec<&'static str>,
+    /// The canonical settings object (JSON), when anything was dropped: each remaining value as it
+    /// was written. `None`: the settings were canonical.
     pub(crate) settled: Option<String>,
 }
 
@@ -217,15 +246,17 @@ pub(crate) fn canonical_config(out: &mut String, style: &str, secret: Option<u32
     out.push('}');
 }
 
-/// Log that the 1.5.5 conversion dropped `protocol`, naming the key and withholding the value.
-pub(crate) fn report_dropped(h: &Host) {
-    h.log(
-        level::INFO,
-        "settings.protocol: not a setting of any header style; dropped",
-    );
+/// One INFO report line per 1.5.5 key the conversion dropped, naming the key and never its value.
+pub(crate) fn report_dropped(h: &Host, dropped: &[&str]) {
+    for key in dropped {
+        h.log(
+            level::INFO,
+            &format!("settings.{key}: not a setting of any header style; dropped"),
+        );
+    }
 }
 
-/// Bind `style` under `settings`, after the 1.5.5 conversion drops `protocol`.
+/// Bind `style` under `settings`, after the 1.5.5 conversion drops every [`LEGACY_KEYS`] key.
 /// Never touches the network and never sees a credential.
 ///
 /// # Errors
@@ -246,7 +277,12 @@ pub(crate) fn open_binding(style: &str, settings: Option<&[u8]>) -> Result<Opene
             )))
         }
     };
-    let dropped_protocol = m.remove(LEGACY_PROTOCOL).is_some();
+    let dropped: Vec<&'static str> = LEGACY_KEYS
+        .iter()
+        .copied()
+        .filter(|key| m.remove(*key).is_some())
+        .collect();
+    let m = &m;
     let unknown: Vec<Refusal> = m
         .keys()
         .filter(|k| !keys.contains(&k.as_str()))
@@ -255,13 +291,17 @@ pub(crate) fn open_binding(style: &str, settings: Option<&[u8]>) -> Result<Opene
     if !unknown.is_empty() {
         return Err(unknown.join("\n"));
     }
-    let binding = bind(style, &m)?;
-    let settled = if dropped_protocol {
-        Some(canonical(&m)?)
-    } else {
+    let binding = bind(style, m)?;
+    let settled = if dropped.is_empty() {
         None
+    } else {
+        Some(canonical(m)?)
     };
-    Ok(Opened { binding, settled })
+    Ok(Opened {
+        binding,
+        dropped,
+        settled,
+    })
 }
 
 /// Bind `style` under its judged keys `m`.
@@ -275,7 +315,13 @@ fn bind(style: &str, m: &Settings<'_>) -> Result<Binding, Refusal> {
                 "outbound auth setting `param` is not a query parameter name"
             )));
         }
-        return Ok(indexed(Vec::new(), Presentation::raw(param), None, true));
+        let presentation = Presentation::raw(param);
+        return Ok(indexed(
+            Vec::new(),
+            presentation.clone(),
+            presentation,
+            true,
+        ));
     }
     if style == BASIC {
         // RFC 7617 §2: the user-id ends at the first colon, so a user holding one cannot be sent.
@@ -291,7 +337,12 @@ fn bind(style: &str, m: &Settings<'_>) -> Result<Binding, Refusal> {
         }
         // The own credential is the password, presented in `authorization`; a caller's credential
         // forwards as a bearer.
-        let mut binding = indexed(Vec::new(), Presentation::BEARER, None, false);
+        let mut binding = indexed(
+            Vec::new(),
+            Presentation::BEARER,
+            Presentation::BEARER,
+            false,
+        );
         binding.user = Some(user);
         return Ok(binding);
     }
@@ -316,41 +367,46 @@ fn bind(style: &str, m: &Settings<'_>) -> Result<Binding, Refusal> {
         }
         judge(format_args!("families[{i}]"), &mut family.presented)?;
     }
-    let mut own = field::<Presentation>(m, "own")?;
-    if let Some(presentation) = &mut own {
-        judge(format_args!("own"), presentation)?;
-    }
-    let mut passthrough = field::<Presentation>(m, "passthrough")?;
-    if let Some(presentation) = &mut passthrough {
-        judge(format_args!("passthrough"), presentation)?;
-    }
-    let (own, passthrough) = match own {
-        Some(own) => (own, Some(passthrough.unwrap_or(default))),
-        None => (default, passthrough),
+    let own = match field::<Presentation>(m, "own")? {
+        Some(mut own) => {
+            judge(format_args!("own"), &mut own)?;
+            own
+        }
+        None => default.clone(),
+    };
+    let passthrough = match field::<Presentation>(m, "passthrough")? {
+        Some(mut passthrough) => {
+            judge(format_args!("passthrough"), &mut passthrough)?;
+            passthrough
+        }
+        None => default,
     };
     Ok(indexed(families, own, passthrough, false))
 }
 
-/// Index `families` by prefix, keeping the first row for each prefix and the longest prefix length.
+/// A [`Binding`] of `families` (in precedence order) with its prefix index: each prefix to the first
+/// row that carries it, and the longest prefix's byte length, so a call finds its row by key.
 pub(crate) fn indexed(
     families: Vec<Family>,
     own: Presentation,
-    passthrough: Option<Presentation>,
+    passthrough: Presentation,
     query: bool,
 ) -> Binding {
-    let mut by_prefix = BTreeMap::new();
-    let mut longest = 0;
-    for (row, family) in families.into_iter().enumerate() {
-        longest = longest.max(family.prefix.len());
-        by_prefix
-            .entry(family.prefix)
-            .or_insert((row, family.presented));
+    let mut index = BTreeMap::new();
+    for (row, family) in families.iter().enumerate() {
+        index.entry(family.prefix.clone()).or_insert(row);
     }
+    let longest = families
+        .iter()
+        .map(|family| family.prefix.len())
+        .max()
+        .unwrap_or(0);
     Binding {
-        families: by_prefix,
+        families,
         own,
         passthrough,
         query,
+        index,
         longest,
         user: None,
     }

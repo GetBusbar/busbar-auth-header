@@ -8,18 +8,29 @@
 use crate::cold::{self, Cause};
 use crate::present::{Binding, Family, Mode, Presentation, Presented};
 
-/// A header binding of `families`, then `own` or `passthrough` by mode.
+/// The fields as plain pairs, to compare.
+pub(crate) trait Plain {
+    fn plain(&self) -> Vec<(String, String)>;
+}
+
+impl Plain for Vec<(String, String)> {
+    fn plain(&self) -> Vec<(String, String)> {
+        self.clone()
+    }
+}
+
+/// A header binding of `families`, then `own` or `passthrough` by mode, by mode.
 pub(crate) fn scheme(
     families: Vec<Family>,
     own: Presentation,
     passthrough: Presentation,
 ) -> Binding {
-    crate::opening::indexed(families, own, Some(passthrough), false)
+    crate::opening::indexed(families, own, passthrough, false)
 }
 
 /// A header binding of the same presentation whatever the credential or mode.
 pub(crate) fn uniform(p: Presentation) -> Binding {
-    crate::opening::indexed(Vec::new(), p, None, false)
+    scheme(Vec::new(), p.clone(), p)
 }
 
 impl Binding {

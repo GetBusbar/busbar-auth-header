@@ -116,15 +116,17 @@ pub enum Presented<'a> {
 /// custody on every call, the caller's is lent with the call.
 #[derive(Debug)]
 pub struct Binding {
-    /// Each family prefix, with its first row's position and presentation.
-    pub(crate) families: BTreeMap<String, (usize, Presentation)>,
+    /// The credential-family table, in precedence order (may be empty).
+    pub(crate) families: Vec<Family>,
     /// How an own credential that matches no family is presented.
     pub(crate) own: Presentation,
     /// How a forwarded caller credential that matches no family is presented.
-    /// Absent when both modes use the same presentation.
-    pub(crate) passthrough: Option<Presentation>,
+    pub(crate) passthrough: Presentation,
     /// Whether the field is a query parameter ([`QUERY_KEY`]), not a header.
     pub(crate) query: bool,
+    /// Each family prefix, to the first row (precedence order) that carries it: built once when the
+    /// instance opens, so a call finds its row by key, never by scanning the table.
+    pub(crate) index: BTreeMap<String, usize>,
     /// The byte length of the longest family prefix: no longer probe can match a row.
     pub(crate) longest: usize,
     /// [`BASIC`]'s user: the own credential is its password, presented as
@@ -133,41 +135,24 @@ pub struct Binding {
 }
 
 impl Binding {
-    /// Select the first family whose prefix matches the trimmed credential, or the mode's
-    /// fallback. Return the trimmed slice when family matching computed it.
-    pub(crate) fn presentation<'a>(
-        &self,
-        credential: &'a str,
-        mode: Mode,
-    ) -> (&Presentation, Option<&'a str>) {
-        let trimmed = (!self.families.is_empty()).then(|| credential.trim_start());
-        if let Some(trimmed) = trimmed {
-            // Probe nonempty prefixes on char boundaries. The lowest matching row wins.
-            let ends = trimmed
-                .char_indices()
-                .map(|(at, c)| at + c.len_utf8())
-                .take_while(|&end| end <= self.longest);
-            let mut best = None;
-            for end in ends {
-                let Some((row, presentation)) = self.families.get(&trimmed[..end]) else {
-                    continue;
-                };
-                if *row == 0 {
-                    return (presentation, Some(trimmed));
-                }
-                if best.is_none_or(|(first, _)| *row < first) {
-                    best = Some((*row, presentation));
-                }
-            }
-            if let Some((_, presentation)) = best {
-                return (presentation, Some(trimmed));
-            }
+    /// How `credential` is presented in `mode`: the first credential-family row whose prefix the
+    /// credential (leading whitespace trimmed) starts with, else the presentation for the mode.
+    pub(crate) fn presentation(&self, credential: &str, mode: Mode) -> &Presentation {
+        let trimmed = credential.trim_start();
+        // Every prefix of the credential, on a char boundary and no longer than the longest family
+        // prefix, is one probe of the index; the lowest row among the hits is first in precedence.
+        let row = core::iter::once(0)
+            .chain(trimmed.char_indices().map(|(at, c)| at + c.len_utf8()))
+            .take_while(|&end| end <= self.longest)
+            .filter_map(|end| trimmed.get(..end).and_then(|probe| self.index.get(probe)))
+            .min();
+        match row.and_then(|&row| self.families.get(row)) {
+            Some(family) => &family.presented,
+            None => match mode {
+                Mode::Own => &self.own,
+                Mode::Passthrough => &self.passthrough,
+            },
         }
-        let fallback = match mode {
-            Mode::Own => &self.own,
-            Mode::Passthrough => self.passthrough.as_ref().unwrap_or(&self.own),
-        };
-        (fallback, trimmed)
     }
 
     /// Present `credential` in `mode` BY REFERENCE, in one pass: `emit(name, value)` once, or never
@@ -179,14 +164,12 @@ impl Binding {
         emit: impl FnOnce(&str, &[u8]),
     ) -> Presented<'_> {
         // Blank but for optional whitespace (SP and HTAB, RFC 9110 §5.6.3) is no credential.
-        let unpadded = credential.trim_start_matches([' ', '\t']);
-        if unpadded.is_empty() {
+        if credential.trim_matches([' ', '\t']).is_empty() {
             return Presented::Absent;
         }
-        // Space and tab are also Unicode whitespace, so family matching can start after them.
-        let (presentation, trimmed) = self.presentation(unpadded, mode);
+        let presentation = self.presentation(credential, mode);
         let value = if presentation.trim_start && presentation.header.is_some() {
-            trimmed.unwrap_or_else(|| unpadded.trim_start())
+            credential.trim_start()
         } else {
             credential
         };
@@ -213,7 +196,7 @@ impl Binding {
 pub(crate) const BEARER_HEADER: &str = "authorization";
 
 /// The bearer scheme's prefix (`Authorization: Bearer <key>`).
-pub(crate) const BEARER_PREFIX: &[u8] = b"Bearer ";
+const BEARER_PREFIX: &[u8] = b"Bearer ";
 
 /// The basic scheme's prefix (`Authorization: Basic <base64(user:password)>`, RFC 7617).
 const BASIC_PREFIX: &[u8] = b"Basic ";
@@ -314,9 +297,9 @@ struct Wiped<'a>(&'a mut [u8]);
 
 impl Drop for Wiped<'_> {
     fn drop(&mut self) {
-        // A plain fill, kept by black_box: only the staged prefix ever held credential bytes.
+        // Keep the optimizer from discarding the fill of the credential-bearing prefix.
         self.0.fill(0);
-        std::hint::black_box(&*self.0);
+        zeroize::optimization_barrier(&*self.0);
     }
 }
 

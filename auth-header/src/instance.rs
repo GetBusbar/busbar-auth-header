@@ -19,7 +19,7 @@ use serde::Deserialize;
 
 use crate::cold::Cause;
 use crate::opening;
-use crate::present::{self, Binding, Mode, Presentation, Presented, BEARER_HEADER, BEARER_PREFIX};
+use crate::present::{self, Binding, Mode, Presentation, Presented};
 
 /// The four styles this plugin implements: the core vocabulary's `bearer` and `api-key`, plus
 /// `query-key` and `basic`.
@@ -68,12 +68,16 @@ pub(crate) enum Source<'a> {
     },
 }
 
+/// The bearer scheme a caller's `authorization` value may carry: the credential is the token after
+/// it, as the 1.5.5 host lent it.
+const BEARER_SCHEME: &[u8] = b"bearer ";
+
 /// The credential inside the lent value: an `authorization` value loses its `Bearer ` scheme word,
 /// any other header's value is the credential as it came.
 fn caller_token<'a>(header: &str, value: &'a [u8]) -> &'a [u8] {
-    if header.eq_ignore_ascii_case(BEARER_HEADER) {
-        if let Some((scheme, token)) = value.split_at_checked(BEARER_PREFIX.len()) {
-            if scheme.eq_ignore_ascii_case(BEARER_PREFIX) {
+    if header.eq_ignore_ascii_case("authorization") {
+        if let Some((scheme, token)) = value.split_at_checked(BEARER_SCHEME.len()) {
+            if scheme.eq_ignore_ascii_case(BEARER_SCHEME) {
                 return token;
             }
         }
@@ -129,7 +133,7 @@ pub(crate) fn answer<'a>(binding: &'a Binding, source: Source<'_>) -> Result<Ans
                     // Its valid lead selects the family row, as its whole text would: no copy of
                     // the credential is made to word a diagnostic.
                     let lead = token.utf8_chunks().next().map_or("", |chunk| chunk.valid());
-                    let (presentation, _) = binding.presentation(lead, Mode::Passthrough);
+                    let presentation = binding.presentation(lead, Mode::Passthrough);
                     return Ok((reply_of(None)?, Some((presentation, Cause::NotUtf8))));
                 }
             }
@@ -161,6 +165,8 @@ pub(crate) fn answer<'a>(binding: &'a Binding, source: Source<'_>) -> Result<Ans
 pub struct Header {
     pub(crate) binding: Binding,
     secret: Option<SecretHandle>,
+    /// The 1.5.5 settings keys the conversion dropped (reported once, on `open`).
+    dropped: Vec<&'static str>,
     /// The canonical config, when the conversion dropped anything.
     canonical: Option<String>,
 }
@@ -168,19 +174,19 @@ pub struct Header {
 impl Header {
     /// Judge a config and build the instance. The same judgement serves `check` (DRY_RUN) and
     /// `open`; there is no I/O in it. The one older shape it converts is a 1.5.5 settings bag
-    /// holding `protocol`: the key is dropped and the canonical config
+    /// holding `protocol` ([`opening::LEGACY_KEYS`]): the key is dropped and the canonical config
     /// kept for `settled`.
     ///
     /// # Errors
     ///
-    /// REFUSED R_CONFIG: for a config that is not the `{style, credential, settings}` shape,
-    /// serde's words for a missing or unknown key (they name a key, never a value), else the class
-    /// only; for settings the style refuses, their `settings:` lines.
+    /// REFUSED R_CONFIG: for malformed JSON or the wrong `{style, credential, settings}` shape,
+    /// the decoder's error class or a missing or unknown field name. For settings the style
+    /// refuses, the refusal carries their `settings:` lines.
     pub(crate) fn from_config(bytes: &[u8]) -> Result<Self, Fail> {
         let config: Config<'_> = sonic_rs::from_slice(bytes).map_err(|e| {
             Fail::refused_format(
                 refused::R_CONFIG,
-                format_args!("config: {}", opening::data_words(&e)),
+                format_args!("config: {}", opening::decode_words(&e)),
             )
         })?;
         let settings = config
@@ -189,24 +195,22 @@ impl Header {
             .map(|value| value.as_raw_str().as_bytes());
         let opened = opening::open_binding(&config.style, settings)
             .map_err(|lines| Fail::refused_because(refused::R_CONFIG, lines))?;
-        let canonical = match &opened.settled {
-            Some(settings) => {
-                let mut canonical = String::new();
-                opening::canonical_config(
-                    &mut canonical,
-                    &config.style,
-                    config.credential.as_ref().map(|c| c.n),
-                    settings,
-                );
-                Some(canonical)
-            }
-            None => None,
-        };
-        Ok(Self {
+        let secret = config.credential.map(|c| c.n);
+        let mut header = Self {
             binding: opened.binding,
-            secret: config.credential.map(|c| SecretHandle(c.n)),
-            canonical,
-        })
+            secret: secret.map(SecretHandle),
+            dropped: opened.dropped,
+            canonical: None,
+        };
+        if let Some(settings) = &opened.settled {
+            opening::canonical_config(
+                header.canonical.get_or_insert_default(),
+                &config.style,
+                secret,
+                settings,
+            );
+        }
+        Ok(header)
     }
 
     /// The answer for the caller credential core lent with the call (`O_CALLER_CRED`), if it lent
@@ -227,9 +231,7 @@ impl Header {
 impl Open for Header {
     async fn open(h: &'static Host, config: ChainBytes) -> Result<Self, Fail> {
         let header = config.with(Self::from_config)?;
-        if header.canonical.is_some() {
-            opening::report_dropped(h);
-        }
+        opening::report_dropped(h, &header.dropped);
         Ok(header)
     }
 

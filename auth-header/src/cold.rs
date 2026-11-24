@@ -46,22 +46,22 @@ pub(crate) fn line(binding: &Binding, presentation: &Presentation, cause: Cause)
     if binding.query {
         (
             diag::APIKEY_INVALID_BYTES,
-            format!("egress credential contains invalid bytes ({control}); omitting the auth query parameter — upstream will reject with 401 param={field}"),
+            format!("egress credential contains invalid bytes ({control}); omitting the auth query parameter. param={field}"),
         )
     } else if !binding.families.is_empty() {
         (
             diag::CREDENTIAL_INVALID_BYTES,
-            format!("auth credential contains bytes invalid for an HTTP header value ({family}); omitting the credential header — upstream will return 401, check the key configuration header={field}"),
+            format!("auth credential contains bytes invalid for an HTTP header value ({family}); omitting the credential header. header={field}"),
         )
     } else if presentation.header.is_some() {
         (
             diag::APIKEY_INVALID_BYTES,
-            format!("egress credential contains invalid header bytes ({control}); omitting auth header — upstream will reject with 401 header={field}"),
+            format!("egress credential contains invalid header bytes ({control}); omitting auth header. header={field}"),
         )
     } else {
         (
             diag::AUTH_INVALID_HEADER_BYTES,
-            format!("authorization credential contains invalid header bytes ({control}); omitting auth header — upstream will reject with 401 header={field}"),
+            format!("authorization credential contains invalid header bytes ({control}); omitting auth header. header={field}"),
         )
     }
 }

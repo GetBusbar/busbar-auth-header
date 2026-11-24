@@ -5,8 +5,8 @@
     "plugin": "busbar-auth-header",
     "slug": "credential-invalid-bytes",
     "title": "Auth credential contains invalid header bytes (credential header omitted)",
-    "summary": "A credential under a binding configured with a credential-family table contains bytes invalid in an HTTP header value (for example a trailing newline), so the plugin omits the credential header. This also applies when no family prefix matches. It is logged on each request that would have carried the header, naming the header.",
-    "action": "Fix the credential's configured value (strip the control character, often a trailing newline from a file or env source). Requests omit the credential until it is fixed and may be refused by the upstream.",
+    "summary": "A credential under a binding with a nonempty credential-family table contains a disallowed control byte, such as a trailing newline, or a forwarded caller credential contains invalid UTF-8. The plugin omits the credential header and logs its name and the reason at WARN on the outbound call, even when no family prefix matches. The upstream may reject the request.",
+    "action": "For an own credential, correct the configured secret at its source. For a caller credential, have the caller supply a replacement. Use valid UTF-8 and remove disallowed control bytes.",
     "since": "1.6.0"
   },
   {
@@ -15,8 +15,8 @@
     "plugin": "busbar-auth-header",
     "slug": "egress-credential-invalid-bytes",
     "title": "Egress credential contains invalid bytes (header or query parameter omitted)",
-    "summary": "A credential presented as a static header (api-key) or as a query parameter (query-key) contains bytes invalid there (for example a trailing newline), so the plugin omits it. It is logged on each request that would have carried it, naming the header (header=) or the parameter (param=). Before 1.6.0 core's retired BUSBAR-4013 carried this warning.",
-    "action": "Fix the credential's configured value (strip the control character, often a trailing newline from a file or env source). Requests omit the credential until it is fixed and the upstream will reject them with 401.",
+    "summary": "The credential for a query parameter or a raw header under a binding with no family rows contains a disallowed control byte, such as a trailing newline, or a forwarded caller credential contains invalid UTF-8. The plugin omits the field and logs its name (header= or param=) and the reason at WARN on the outbound call. The upstream may reject the request. Before 1.6.0 this warning used core's BUSBAR-4013.",
+    "action": "For an own credential, correct the configured secret at its source. For a caller credential, have the caller supply a replacement. Use valid UTF-8 and remove disallowed control bytes.",
     "since": "1.6.0"
   },
   {
@@ -25,8 +25,8 @@
     "plugin": "busbar-auth-header",
     "slug": "bearer-invalid-header-bytes",
     "title": "Authorization credential contains invalid header bytes (authorization header omitted)",
-    "summary": "A bearer credential contains bytes invalid in an HTTP header value (for example a trailing newline), so the plugin omits the authorization header. It is logged on each request that would have carried it, naming the header (header=authorization). Before 1.6.0 core's retired BUSBAR-7087 carried this warning.",
-    "action": "Fix the credential's configured value (strip the control character, often a trailing newline from a file or env source). Requests omit the credential until it is fixed and the upstream will reject them with 401.",
+    "summary": "A credential for a Bearer or Basic presentation under a binding with no family rows contains a disallowed control byte, such as a trailing newline, or a forwarded caller credential contains invalid UTF-8. The plugin omits the authorization header and logs its name (header=authorization) and the reason at WARN on the outbound call. The upstream may reject the request. Before 1.6.0 this warning used core's BUSBAR-7087.",
+    "action": "For an own credential, correct the configured secret at its source. For a caller credential, have the caller supply a replacement. Use valid UTF-8 and remove disallowed control bytes.",
     "since": "1.6.0"
   }
 ]

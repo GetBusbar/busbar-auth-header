@@ -197,10 +197,21 @@ fn a_callers_credential_is_presented_in_the_bound_style() {
 
     let (decoded, _) = lent(
         &header(style::QUERY_KEY, r#"{"param":"key"}"#),
-        "authorization",
-        b"BEARER q",
+        "aUtHoRiZaTiOn",
+        b"bEaReR q",
     );
     assert_eq!(decoded.fields, vec![(SET_QUERY, "key".into(), "q".into())]);
+
+    let (decoded, raised) = lent(
+        &header(style::API_KEY, "{}"),
+        "x-api-key",
+        b"Bearer caller-token",
+    );
+    assert_eq!(
+        decoded.fields,
+        vec![(SET_HEADER, "api-key".into(), "Bearer caller-token".into())]
+    );
+    assert!(raised.is_none());
 }
 
 /// A credential no header value may carry is omitted and raises its declared number, naming the
@@ -250,6 +261,31 @@ fn an_unpresentable_credential_is_omitted_and_raises_its_number() {
     assert!(raised.text.contains("not valid UTF-8"), "{}", raised.text);
 }
 
+#[test]
+fn omission_warnings_name_the_field_without_predicting_a_401() {
+    let cases = [
+        (
+            style::API_KEY,
+            r#"{"header":"x-api-key"}"#,
+            "header=x-api-key",
+        ),
+        (style::BEARER, "{}", "header=authorization"),
+        (style::QUERY_KEY, r#"{"param":"key"}"#, "param=key"),
+        (
+            style::API_KEY,
+            r#"{"families":[{"prefix":"demo-","header":"x-family-key"}]}"#,
+            "header=x-family-key",
+        ),
+    ];
+    for (name, settings, field) in cases {
+        let (decoded, raised) = own(&header(name, settings), b"demo-key\n").unwrap();
+        assert!(decoded.fields.is_empty(), "{name}");
+        let text = raised.expect("a note is raised").text;
+        assert!(text.contains("omitting") && text.ends_with(field), "{text}");
+        assert!(!text.contains("401"), "{text}");
+    }
+}
+
 /// The diagnostic lines, word for word: one per kind of presentation, for a byte no header value may
 /// carry and for a caller credential that is not UTF-8.
 #[test]
@@ -261,29 +297,28 @@ fn the_diagnostic_lines_are_worded_exactly() {
             r#"{"header":"x-api-key"}"#,
             diag::APIKEY_INVALID_BYTES,
             "egress credential contains invalid header bytes (",
-            "); omitting auth header — upstream will reject with 401 header=x-api-key",
+            "); omitting auth header. header=x-api-key",
         ),
         (
             style::BEARER,
             "{}",
             diag::AUTH_INVALID_HEADER_BYTES,
             "authorization credential contains invalid header bytes (",
-            "); omitting auth header — upstream will reject with 401 header=authorization",
+            "); omitting auth header. header=authorization",
         ),
         (
             style::QUERY_KEY,
             r#"{"param":"key"}"#,
             diag::APIKEY_INVALID_BYTES,
             "egress credential contains invalid bytes (",
-            "); omitting the auth query parameter — upstream will reject with 401 param=key",
+            "); omitting the auth query parameter. param=key",
         ),
         (
             style::API_KEY,
             family,
             diag::CREDENTIAL_INVALID_BYTES,
             "auth credential contains bytes invalid for an HTTP header value (",
-            "); omitting the credential header — upstream will return 401, check the key \
-             configuration header=x-api-key",
+            "); omitting the credential header. header=x-api-key",
         ),
     ];
     for (name, settings, number, head, tail) in cases {
@@ -306,12 +341,77 @@ fn the_diagnostic_lines_are_worded_exactly() {
     }
 }
 
+#[test]
+fn an_invalid_utf8_caller_with_no_matching_family_names_the_passthrough_header() {
+    let h = header(
+        style::API_KEY,
+        r#"{"families":[{"prefix":"fam-","header":"x-family"}],"own":{"header":"x-own"},"passthrough":{"header":"x-caller"}}"#,
+    );
+    let (decoded, raised) = lent(&h, "x-inbound", b"other-key\xff");
+    assert!(decoded.fields.is_empty());
+    assert_eq!(decoded.facts, vec![CACHE_ZERO]);
+    let raised = raised.expect("a note is raised");
+    assert_eq!(raised.number, diag::CREDENTIAL_INVALID_BYTES);
+    assert_eq!(
+        raised.text,
+        "auth credential contains bytes invalid for an HTTP header value (not valid UTF-8); \
+         omitting the credential header. header=x-caller"
+    );
+}
+
 /// An own credential that is not UTF-8 is REFUSED R_CONFIG, naming the field only.
 #[test]
 fn an_own_credential_that_is_not_utf8_is_refused() {
     let fail = own(&header(style::BEARER, "{}"), &[0xff]).expect_err("refused");
     assert_eq!(fail.code(), refused::R_CONFIG);
     assert_eq!(fail.text(), "credential: the credential is not UTF-8");
+}
+
+#[test]
+fn malformed_outer_json_is_distinguished_from_the_wrong_field_type() {
+    let cases = [
+        (r#"{"style":"example-style""#, "not well-formed JSON"),
+        (r#"{"style":["example-style"]}"#, "wrong type"),
+    ];
+    for (config, classification) in cases {
+        let (code, text) = refusal(config);
+        assert_eq!(code, refused::R_CONFIG);
+        assert!(text.starts_with("config: "), "{text}");
+        assert!(text.contains(classification), "{text}");
+        for excerpt in ["example-style", " at line ", " at position "] {
+            assert!(!text.contains(excerpt), "{text}");
+        }
+        assert!(!text.contains(['\r', '\n']), "{text:?}");
+    }
+}
+
+#[test]
+fn unknown_nested_fields_are_named_on_one_line_without_their_values() {
+    let cases = [
+        (
+            r#"{"style":"api-key","settings":{"own":{"heder":"example-value"}}}"#,
+            "heder",
+        ),
+        (
+            r#"{"style":"api-key","settings":{"own":{"header\tlabel\n":"example-value"}}}"#,
+            r"header\tlabel\n",
+        ),
+        (
+            r#"{"style":"bearer","credential":{"$secret":1,"label":"example-value"}}"#,
+            "label",
+        ),
+        (
+            r#"{"style":"bearer","credential":{"$secret":1,"extra\tlabel\n":"example-value"}}"#,
+            r"extra\tlabel\n",
+        ),
+    ];
+    for (config, field) in cases {
+        let (code, text) = refusal(config);
+        assert_eq!(code, refused::R_CONFIG);
+        assert!(!text.contains(['\t', '\r', '\n']), "{text:?}");
+        assert!(text.contains(&format!("unknown field `{field}`")), "{text}");
+        assert!(!text.contains("example-value"), "{text}");
+    }
 }
 
 /// The config judgement: the shape, then the style, then the settings, in the refusal's own words.
@@ -342,6 +442,44 @@ fn the_config_judgement_refuses_by_name() {
     ] {
         assert!(Header::from_config(config.as_bytes()).is_ok(), "{config}");
     }
+}
+
+#[test]
+fn a_legacy_config_settles_with_its_style_secret_handle_and_settings() {
+    let legacy = br#"{
+        "style": "api-key",
+        "credential": {"$secret": 48129},
+        "settings": {
+            "protocol": "legacy-header-auth",
+            "header": "X-Default-Key",
+            "own": {"header": "X-Own-Key", "trim_start": true},
+            "passthrough": {}
+        }
+    }"#;
+    let h = Header::from_config(legacy).expect("the legacy instance opens");
+    assert_eq!(h.dropped, ["protocol"]);
+    let canonical = h.canonical.as_deref().expect("the config settles");
+    let parsed: serde_json::Value = serde_json::from_str(canonical).expect("valid settled JSON");
+    assert_eq!(
+        parsed,
+        serde_json::json!({
+            "style": "api-key",
+            "credential": {"$secret": 48129},
+            "settings": {
+                "header": "X-Default-Key",
+                "own": {"header": "X-Own-Key", "trim_start": true},
+                "passthrough": {}
+            }
+        })
+    );
+
+    let reopened = Header::from_config(canonical.as_bytes()).expect("the settled instance opens");
+    assert_eq!(reopened.secret.map(|s| s.0), Some(48129));
+    assert!(reopened.dropped.is_empty());
+    assert_eq!(
+        reopened.canonical, None,
+        "the settled config is a fixed point"
+    );
 }
 
 /// The instance holds a handle, never the credential.
