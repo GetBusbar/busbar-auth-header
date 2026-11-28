@@ -5,6 +5,10 @@
 format = "busbar.conformance.cases/1"
 kind = "auth"
 
+# R131 (replaces tests/abi_scan.rs): no unsafe or raw back door in test-reachable files.
+[source]
+dir = "../.."
+
 [image]
 former_names = ["header", "auth-header"]
 
