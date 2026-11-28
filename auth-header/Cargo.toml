@@ -19,7 +19,7 @@ crate-type = ["rlib"]
 
 [dependencies]
 # The one busbar crate this plugin names (IF 15 rule 1a), pinned to the rev in the repo's `.busbar-ref`.
-busbar-plugin-sdk = { workspace = true }
+busbar-plugin-sdk = { workspace = true, features = ["http1"] }
 # The instance config is `{style, credential, settings}` (IF 12.18): serde reads it, sonic-rs is the
 # sanctioned parser and keeps the settings value for the style's own judgement.
 serde = { workspace = true }

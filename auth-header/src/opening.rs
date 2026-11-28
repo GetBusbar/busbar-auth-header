@@ -14,6 +14,7 @@ use std::collections::BTreeMap;
 use std::fmt::{self, Write};
 
 use busbar_plugin_sdk::host::{level, Host, HostExt};
+use busbar_plugin_sdk::http1;
 use serde::de::DeserializeOwned;
 use sonic_rs::LazyValue;
 
@@ -145,15 +146,6 @@ fn blank(setting: fmt::Arguments<'_>) -> Refusal {
     ))
 }
 
-/// Whether `name` is an RFC 9110 `token` (one or more `tchar`): the only shape a header field name
-/// (or a query parameter name this plugin presents) may take.
-fn is_token(name: &str) -> bool {
-    !name.is_empty()
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b))
-}
-
 /// A header name the settings supply (`setting`), judged here as a credential carrier alongside
 /// the RFC 9110 token rule: lower-cased, and refused when it names message framing, routing or
 /// connection control.
@@ -161,7 +153,7 @@ fn header_name(setting: fmt::Arguments<'_>, p: &mut Presentation) -> Result<(), 
     let Some(name) = p.header.as_mut() else {
         return Ok(());
     };
-    if !is_token(name) {
+    if !http1::is_token(name) {
         return Err(refusal(format_args!(
             "outbound auth setting `{setting}` is not a header name (an RFC 9110 token)"
         )));
@@ -298,7 +290,7 @@ fn bind(style: &str, m: &Settings<'_>) -> Result<Binding, Refusal> {
         // A query parameter name is an RFC 9110 token free of `&` and `#` (the host percent-encodes
         // the name and the value it appends).
         let param = text(m, "param")?.unwrap_or_else(|| QUERY_KEY_DEFAULT_PARAM.to_owned());
-        if !is_token(&param) || param.contains(['&', '#']) {
+        if !http1::is_token(&param) || param.contains(['&', '#']) {
             return Err(refusal(format_args!(
                 "outbound auth setting `param` is not a query parameter name"
             )));
