@@ -5,7 +5,7 @@
 //! raises only when its credential cannot be presented, worded when it is raised, kept out of line
 //! and outside the request-path marker.
 
-use busbar_plugin_abi::host::{level, Host, HostExt};
+use busbar_plugin_sdk::host::{level, Host, HostExt};
 
 use crate::present::{Binding, Presentation, BEARER_HEADER};
 

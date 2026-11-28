@@ -8,7 +8,7 @@
 
 use super::*;
 
-use busbar_plugin_abi::records::tag;
+use busbar_plugin_sdk::records::tag;
 
 use crate::cold::diag;
 use crate::present as style;

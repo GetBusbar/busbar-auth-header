@@ -20,9 +20,5 @@ crate-type = ["cdylib", "rlib"]
 # THE LOGIC, same repo: its `PLUGIN` is the header this image exports.
 busbar-auth-header = { path = "../auth-header" }
 # `export!` is busbar-ffi's, re-exported by the SDK: the cdylib's only busbar edge besides the logic crate.
-busbar-plugin-abi = { workspace = true }
+busbar-plugin-sdk = { workspace = true }
 
-[dev-dependencies]
-# The one busbar dev-dependency (rule 1b): the safe test host, FakeNeeds and the auth suite, and
-# R131's scan (`tests/abi_scan.rs`).
-busbar-plugin-test = { workspace = true }
