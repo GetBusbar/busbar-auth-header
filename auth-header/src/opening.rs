@@ -13,7 +13,7 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fmt::{self, Write};
 
-use busbar_plugin_sdk::host::{level, Host, HostExt};
+use busbar_plugin_sdk::host::{level, HostExt};
 use busbar_plugin_sdk::http1;
 use serde::de::DeserializeOwned;
 use sonic_rs::LazyValue;
@@ -237,7 +237,7 @@ pub(crate) fn canonical_config(out: &mut String, style: &str, secret: Option<u32
 }
 
 /// Log that the 1.5.5 conversion dropped `protocol`, naming the key and withholding the value.
-pub(crate) fn report_dropped(h: &Host) {
+pub(crate) fn report_dropped(h: &impl HostExt) {
     h.log(
         level::INFO,
         "settings.protocol: not a setting of any header style; dropped",

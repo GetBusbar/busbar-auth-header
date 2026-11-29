@@ -8,8 +8,6 @@
 
 use super::*;
 
-use busbar_plugin_sdk::records::tag;
-
 use crate::cold::diag;
 use crate::present as style;
 
@@ -21,12 +19,15 @@ struct Raised {
 }
 
 /// One answer, decoded, and the diagnostic it raised, worded as the call logs it.
-fn worded(h: &Header, (reply, raised): Answer<'_>) -> (Decoded, Option<Raised>) {
+fn worded(
+    h: &Header,
+    (decoded, raised): (Decoded, super::Raised<'_>),
+) -> (Decoded, Option<Raised>) {
     let raised = raised.map(|(presentation, cause)| {
         let (number, text) = crate::cold::line(&h.binding, presentation, cause);
         Raised { number, text }
     });
-    (decode(&reply), raised)
+    (decoded, raised)
 }
 
 /// One answer, decoded: the fields it presented as `(tag, name, value)` and its facts.
@@ -36,30 +37,33 @@ struct Decoded {
     facts: Vec<(u32, u64)>,
 }
 
-fn decode(reply: &Reply) -> Decoded {
+/// The answer to `source`, collected as its puts, and the diagnostic it raised.
+fn run<'a>(
+    binding: &'a crate::present::Binding,
+    source: Source<'_>,
+) -> Result<(Decoded, super::Raised<'a>), Fail> {
     let mut decoded = Decoded {
         fields: Vec::new(),
         facts: Vec::new(),
     };
-    for rec in Records::new(reply.as_bytes()) {
-        let rec = rec.expect("the answer is well framed");
-        match rec.tag {
-            tag::FACT => {
-                let fact: FactRec = rec.pod().expect("a fact");
-                decoded.facts.push((fact.key, fact.value));
-            }
-            t => {
-                let (name, value) = rec.pair().expect("a field is a pair");
-                decoded.fields.push((
-                    t,
-                    name.to_string(),
-                    String::from_utf8(value.to_vec()).expect("a header value is text"),
-                ));
-            }
+    let raised = answer(binding, source, |put| {
+        match put {
+            Put::Header(name, value) => decoded.fields.push((SET_HEADER, name.into(), text(value))),
+            Put::Query(name, value) => decoded.fields.push((SET_QUERY, name.into(), text(value))),
+            Put::CacheS(seconds) => decoded.facts.push((CACHE_S, seconds)),
         }
-    }
-    decoded
+        Ok(())
+    })?;
+    Ok((decoded, raised))
 }
+
+fn text(value: &[u8]) -> String {
+    String::from_utf8(value.to_vec()).expect("a header value is text")
+}
+
+const SET_HEADER: u16 = 1;
+const SET_QUERY: u16 = 2;
+const CACHE_S: u32 = 1;
 
 fn header(style: &str, settings: &str) -> Header {
     let config = format!(r#"{{"style":"{style}","settings":{settings}}}"#);
@@ -74,7 +78,7 @@ fn refusal(config: &str) -> (u32, String) {
 }
 
 fn own(h: &Header, credential: &[u8]) -> Result<(Decoded, Option<Raised>), Fail> {
-    answer(&h.binding, Source::Own(credential)).map(|answered| worded(h, answered))
+    run(&h.binding, Source::Own(credential)).map(|answered| worded(h, answered))
 }
 
 fn lent(h: &Header, name: &str, value: &[u8]) -> (Decoded, Option<Raised>) {
@@ -84,41 +88,11 @@ fn lent(h: &Header, name: &str, value: &[u8]) -> (Decoded, Option<Raised>) {
     };
     worded(
         h,
-        answer(&h.binding, source).expect("a lent credential is answered"),
+        run(&h.binding, source).expect("a lent credential is answered"),
     )
 }
 
-/// The size the reply is allocated at is the size of the records it then holds, whatever the
-/// credential's length: it never grows and holds no spare room.
-#[test]
-fn the_reply_is_sized_for_exactly_its_records() {
-    for credential in ["", "sk-1", &"k".repeat(200), &"j".repeat(4000)] {
-        for (name, settings) in [(style::BEARER, "{}"), (style::API_KEY, "{}")] {
-            let (reply, _) = answer(
-                &header(name, settings).binding,
-                Source::Own(credential.as_bytes()),
-            )
-            .unwrap();
-            let fact = record_size(size_of::<FactRec>()).unwrap();
-            let field = if credential.is_empty() {
-                0
-            } else {
-                let value = credential.len() + if name == style::BEARER { 7 } else { 0 };
-                let header = if name == style::BEARER {
-                    "authorization"
-                } else {
-                    "api-key"
-                };
-                record_size(size_of::<PairRec>() + header.len() + value).unwrap()
-            };
-            assert_eq!(reply.len(), field + fact, "{name} {}", credential.len());
-        }
-    }
-}
-
-const SET_HEADER: u16 = auth::tag::SET_HEADER;
-const SET_QUERY: u16 = auth::tag::SET_QUERY;
-const CACHE_ZERO: (u32, u64) = (auth::F_CACHE_S, 0);
+const CACHE_ZERO: (u32, u64) = (CACHE_S, 0);
 
 /// Every style presents its own credential and states `F_CACHE_S = 0`.
 #[test]
@@ -517,18 +491,6 @@ fn an_instances_debug_never_prints_a_credential() {
 /// The styles (the three of 1.6.0, then `basic`) are exactly those the describe states, each
 /// `STYLE_PER_REQUEST`.
 #[test]
-fn the_style_flags_are_per_request_for_exactly_the_four_styles() {
+fn the_four_styles_are_the_described_ones() {
     assert_eq!(STYLES, ["bearer", "api-key", "query-key", "basic"]);
-    for style in STYLES {
-        let mut out = Reply::new();
-        out.put_parts(auth::tag::D_STYLE_FLAGS, &style_parts(style))
-            .expect("style fits");
-        let body = Records::new(out.as_bytes())
-            .next()
-            .expect("one record")
-            .expect("a well-formed record")
-            .body;
-        assert_eq!(body[..8], auth::STYLE_PER_REQUEST.to_le_bytes());
-        assert_eq!(&body[8..], style.as_bytes());
-    }
 }

@@ -7,14 +7,12 @@
 //! holds no secret, no cache and no waker. A header binding never mints and never waits on anything
 //! but that one read.
 
-use busbar_plugin_sdk::fail::{refused, Fail};
-use busbar_plugin_sdk::host::Host;
-use busbar_plugin_sdk::need::{self, ChainBytes, SecretHandle};
-use busbar_plugin_sdk::plugin::{Describe, Endpoints, Open};
-use busbar_plugin_sdk::records::{
-    record_size, settled, FactRec, Full, Out, PairRec, Records, Reply, Writer,
+use busbar_plugin_sdk::typed::auth::{
+    Auth, DescribeAuth, Facts, Methods, Outbound, OutboundIn, Style,
 };
-use busbar_plugin_sdk::{auth, Auth};
+use busbar_plugin_sdk::typed::{
+    refused, Ctx, Describe, Endpoints, Fail, Full, Input, Plugin, SecretHandle, Settled,
+};
 use serde::Deserialize;
 
 use crate::cold::Cause;
@@ -81,39 +79,31 @@ fn caller_token<'a>(header: &str, value: &'a [u8]) -> &'a [u8] {
     value
 }
 
-/// One call's answer, and the presentation that could not present the credential (with why), if
-/// any: the caller logs its diagnostic.
-pub(crate) type Answer<'a> = (Reply, Option<(&'a Presentation, Cause)>);
-
-/// The reply for one call, in one allocation of exactly its size: `field` (`(tag, name, value)`) if
-/// the credential presents one, then `FACT(F_CACHE_S) = 0`. Every style here is
-/// `STYLE_PER_REQUEST`, so core never caches the value and ignores the fact; the answer still
-/// states it.
-fn reply_of(field: Option<(u16, &str, &[u8])>) -> Result<Reply, Full> {
-    let pair = match field {
-        Some((_, name, value)) => {
-            record_size(size_of::<PairRec>() + name.len() + value.len()).ok_or(Full)?
-        }
-        None => 0,
-    };
-    let fact = record_size(size_of::<FactRec>()).ok_or(Full)?;
-    let mut reply = Reply::with_capacity(pair + fact);
-    if let Some((tag, name, value)) = field {
-        reply.put_pair(tag, name, value)?;
-    }
-    reply.put_fact(auth::F_CACHE_S, 0)?;
-    Ok(reply)
+/// What an answer puts, in order: the one field the credential presents (a header, or for `query-key` a query
+/// parameter), then the cache fact. The instance writes each to the typed `Outbound`; a test collects them.
+pub(crate) enum Put<'a> {
+    Header(&'a str, &'a [u8]),
+    Query(&'a str, &'a [u8]),
+    CacheS(u64),
 }
 
+/// The presentation that could not present the credential (with why), if any: the caller logs its diagnostic.
+pub(crate) type Raised<'a> = Option<(&'a Presentation, Cause)>;
+
 /// The whole `outbound` answer for one call: the field the credential presents (none for a keyless
-/// binding, a blank credential or one no header value may carry), a header (`SET_HEADER`) or, for
-/// `query-key`, a query parameter (`SET_QUERY`).
+/// binding, a blank credential or one no header value may carry), a header or, for `query-key`, a query
+/// parameter, then `F_CACHE_S = 0`. Every style here is `STYLE_PER_REQUEST`, so core never caches the value
+/// and ignores the fact; the answer still states it.
 ///
 /// # Errors
 ///
 /// REFUSED R_CONFIG for an own credential that is not UTF-8; `Full` converted when the answer
 /// passes the reply's limit.
-pub(crate) fn answer<'a>(binding: &'a Binding, source: Source<'_>) -> Result<Answer<'a>, Fail> {
+pub(crate) fn answer<'a>(
+    binding: &'a Binding,
+    source: Source<'_>,
+    mut put: impl FnMut(Put<'_>) -> Result<(), Full>,
+) -> Result<Raised<'a>, Fail> {
     let (credential, mode) = match source {
         Source::Own(bytes) => {
             let credential = std::str::from_utf8(bytes).map_err(|_| {
@@ -130,29 +120,26 @@ pub(crate) fn answer<'a>(binding: &'a Binding, source: Source<'_>) -> Result<Ans
                     // the credential is made to word a diagnostic.
                     let lead = token.utf8_chunks().next().map_or("", |chunk| chunk.valid());
                     let (presentation, _) = binding.presentation(lead, Mode::Passthrough);
-                    return Ok((reply_of(None)?, Some((presentation, Cause::NotUtf8))));
+                    put(Put::CacheS(0))?;
+                    return Ok(Some((presentation, Cause::NotUtf8)));
                 }
             }
         }
     };
-    let tag = if binding.query {
-        auth::tag::SET_QUERY
-    } else {
-        auth::tag::SET_HEADER
-    };
-    let mut written = None;
+    let mut written = Ok(());
     let presented = binding.present(credential, mode, |name, value| {
-        written = Some(reply_of(Some((tag, name, value))));
+        written = put(if binding.query {
+            Put::Query(name, value)
+        } else {
+            Put::Header(name, value)
+        });
     });
-    let reply = match written {
-        Some(written) => written?,
-        None => reply_of(None)?,
-    };
-    let raised = match presented {
+    written?;
+    put(Put::CacheS(0))?;
+    Ok(match presented {
         Presented::Unpresentable(presentation) => Some((presentation, Cause::InvalidByte)),
         Presented::Sent | Presented::Absent => None,
-    };
-    Ok((reply, raised))
+    })
 }
 
 /// One plugin instance: one bound style and the credential's handle, and, when `open` converted a
@@ -205,84 +192,81 @@ impl Header {
         }
         Ok(header)
     }
-
-    /// The answer for the caller credential core lent with the call (`O_CALLER_CRED`), if it lent
-    /// one: it needs no Need.
-    fn lent(&self, req: &[u8]) -> Option<Result<Answer<'_>, Fail>> {
-        Records::new(req).find_map(|rec| match rec {
-            Err(e) => Some(Err(Fail::from(e))),
-            Ok(rec) if rec.tag == auth::tag::O_CALLER_CRED => {
-                Some(rec.pair().map_err(Fail::from).and_then(|(header, value)| {
-                    answer(&self.binding, Source::Caller { header, value })
-                }))
-            }
-            Ok(_) => None,
-        })
-    }
 }
 
-impl Open for Header {
-    async fn open(h: &'static Host, config: ChainBytes) -> Result<Self, Fail> {
-        let header = config.with(Self::from_config)?;
+impl Plugin for Header {
+    const SCHEMA: &'static str = crate::SETTINGS_SCHEMA;
+
+    fn open(cx: Ctx<'static>, settings: &[u8]) -> Result<Self, Fail> {
+        let header = Self::from_config(settings)?;
         if header.canonical.is_some() {
-            opening::report_dropped(h);
+            opening::report_dropped(cx.services());
         }
         Ok(header)
     }
 
-    fn settled(&self, w: &mut Out<'_>) -> Result<(), Full> {
+    fn settled(&self, out: &mut Settled<'_, '_>) -> Result<(), Full> {
         match &self.canonical {
-            Some(config) => settled::config(w, config.as_bytes()),
+            Some(config) => out.config(config.as_bytes()),
             None => Ok(()),
         }
     }
 
     /// Judge the config only. This plugin names no endpoint: it never opens or fetches anything.
-    fn check(_h: &Host, config: &[u8], _ends: &mut Endpoints<'_>) -> Result<(), Fail> {
-        Self::from_config(config).map(|_| ())
+    fn check(_cx: Ctx<'static>, settings: &[u8], _ends: &mut Endpoints<'_>) -> Result<(), Fail> {
+        Self::from_config(settings).map(|_| ())
     }
 
     fn describe(d: &mut Describe<'_>) {
-        d.methods(auth::M_OUTBOUND)
-            .facts(auth::FB_PASSTHROUGH)
-            .schema(crate::SETTINGS_SCHEMA)
-            .secret_path("/credential")
-            .errors(crate::ERRORS);
+        d.secret_path("/credential").errors(crate::ERRORS);
         for style in STYLES {
-            d.item_text(auth::tag::D_OUTBOUND_STYLE, style);
-            d.item_parts(auth::tag::D_STYLE_FLAGS, &style_parts(style));
+            d.outbound_style(style)
+                .style_flags(style, Style::PER_REQUEST);
         }
     }
 }
 
-/// The body of one `D_STYLE_FLAGS` item, borrowed: `MaskRec { mask }` (little-endian `u64`), then the
-/// style word, written by the describe as two parts with no assembled copy. Every style here is
-/// bound to one request's header, read per call through custody, so core never caches or shares it
-/// (`STYLE_PER_REQUEST`).
-pub(crate) fn style_parts(style: &str) -> [&[u8]; 2] {
-    const MASK: [u8; 8] = auth::STYLE_PER_REQUEST.to_le_bytes();
-    [&MASK, style.as_bytes()]
-}
-
 impl Auth for Header {
+    const METHODS: Methods = Methods::OUTBOUND;
+    const FACTS: Facts = Facts::PASSTHROUGH;
+
     /// The one per-request call, both credential modes. A caller's credential lent with the call
     /// is presented as it came; otherwise the own credential is read through custody and
     /// presented. A credential that cannot be presented raises its diagnostic on each request.
-    async fn outbound(&self, h: &'static Host, req: ChainBytes) -> Result<Reply, Fail> {
-        let (reply, raised) = match req.with(|bytes| self.lent(bytes)) {
+    async fn outbound(
+        &self,
+        cx: Ctx<'static>,
+        req: Input<OutboundIn<'_>>,
+        out: &mut Outbound<'_>,
+    ) -> Result<(), Fail> {
+        let mut put = |put: Put<'_>| match put {
+            Put::Header(name, value) => out.header(name, value),
+            Put::Query(name, value) => out.query(name, value),
+            Put::CacheS(seconds) => out.cache_s(seconds),
+        };
+        let lent = req.read(|r| {
+            r.caller_credentials().next().map(|line| {
+                let source = Source::Caller {
+                    header: line.name,
+                    value: line.value,
+                };
+                answer(&self.binding, source, &mut put)
+            })
+        });
+        let raised = match lent {
             Some(lent) => lent?,
             None => match self.secret {
-                None => answer(&self.binding, Source::Own(&[]))?,
+                None => answer(&self.binding, Source::Own(&[]), &mut put)?,
                 Some(handle) => {
-                    let secret = need::need::secret(handle).await?;
-                    answer(&self.binding, Source::Own(&secret))?
+                    let secret = cx.need(handle).await?;
+                    answer(&self.binding, Source::Own(&secret), &mut put)?
                 }
             },
         };
         if let Some((presentation, cause)) = raised {
-            crate::cold::raise(h, &self.binding, presentation, cause);
+            crate::cold::raise(cx.services(), &self.binding, presentation, cause);
         }
-        Ok(reply)
+        Ok(())
     }
 }
 
