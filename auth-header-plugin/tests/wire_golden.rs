@@ -15,7 +15,7 @@ use busbar_plugin_sdk::records::{Reply, Writer};
 use golden::{need_res, AuthCall};
 
 /// One outbound request: its method and URL, and the caller credential lines core lends.
-fn request(lent: &[(&str, &[u8])]) -> AuthCall<'static> {
+fn request(lent: &[(&str, &[u8])]) -> AuthCall {
     let mut r = Reply::new();
     r.put_text(atag::O_METHOD, "POST").expect("a record");
     r.put_text(atag::O_URL, "https://api.example/v1/x?y=1")
