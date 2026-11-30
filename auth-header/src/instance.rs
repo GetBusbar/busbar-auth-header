@@ -8,10 +8,10 @@
 //! but that one read.
 
 use busbar_plugin_sdk::typed::auth::{
-    Auth, DescribeAuth, Facts, Methods, Outbound, OutboundIn, Style,
+    Auth, DescribeAuth, Facts, Input, Methods, Outbound, OutboundIn, Style,
 };
 use busbar_plugin_sdk::typed::{
-    refused, Ctx, Describe, Endpoints, Fail, Full, Input, Plugin, SecretHandle, Settled,
+    refused, Ctx, Describe, Endpoints, Fail, Full, Plugin, SecretHandle, Settled,
 };
 use serde::Deserialize;
 
