@@ -105,9 +105,10 @@ cargo build --release -p busbar-auth-header-plugin
 cargo test --workspace --locked
 ```
 
-The workspace runs unit tests, including checks against its own diagnostic catalogue, and the
-SDK auth and migration suites against the linked plugin. CI builds the dynamic library in a
-separate step.
+The workspace runs unit tests, including checks against its own diagnostic catalogue. Behaviour
+through the plugin door (describe, open per style, the settings migration) is stated in
+`testing/conformance/cases.toml` and run by the engine's `busbar-plugin-conformance` against the
+built dynamic library.
 
 ## License
 

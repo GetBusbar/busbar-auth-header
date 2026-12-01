@@ -1,0 +1,64 @@
+# The plugin's conformance cases (format busbar.conformance.cases/1), run in CI by busbar-plugin-conformance against the
+# built image. They replace the busbar-plugin-test suites::auth / suites::migrate calls of the old
+# auth-header-plugin/tests/suite.rs, row for row. The per-style outbound behaviours are table rows in the logic crate's
+# `instance_tests` and `vocab_tests`.
+format = "busbar.conformance.cases/1"
+kind = "auth"
+
+# R131 (replaces tests/abi_scan.rs): no unsafe or raw back door in test-reachable files.
+[source]
+dir = "../.."
+
+[image]
+former_names = ["header", "auth-header"]
+
+# A config per style, in the operator's form: the style, no credential (a keyless binding that only forwards the
+# caller's credential), the style's settings.
+[[open]]
+name = "bearer opens"
+settings = { style = "bearer" }
+expect = "ok"
+
+[[open]]
+name = "api-key opens"
+settings = { style = "api-key", settings = { header = "x-api-key" } }
+expect = "ok"
+
+[[open]]
+name = "query-key opens"
+settings = { style = "query-key", settings = { param = "key" } }
+expect = "ok"
+
+[[open]]
+name = "basic opens"
+settings = { style = "basic", settings = { user = "u" } }
+expect = "ok"
+
+# every_style_passes_the_generic_auth_suite
+[[auth]]
+name = "bearer passes the generic auth suite"
+settings = { style = "bearer" }
+
+[[auth]]
+name = "api-key passes the generic auth suite"
+settings = { style = "api-key", settings = { header = "x-api-key" } }
+
+[[auth]]
+name = "query-key passes the generic auth suite"
+settings = { style = "query-key", settings = { param = "key" } }
+
+[[auth]]
+name = "basic passes the generic auth suite"
+settings = { style = "basic", settings = { user = "u" } }
+
+# A 1.5.5 bag's `protocol` label is not a setting of any style: open drops it and hands the canonical config back, and
+# the canonical config is a fixed point.
+[[migrate]]
+name = "a legacy protocol label is dropped on open"
+bag = { style = "api-key", settings = { header = "x-api-key", protocol = "p" } }
+expect = { settled = { config = { style = "api-key", settings = { header = "x-api-key" } } } }
+
+[[migrate]]
+name = "the canonical config is a fixed point"
+bag = { style = "api-key", settings = { header = "x-api-key" } }
+expect = { settled = {} }

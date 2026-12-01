@@ -5,7 +5,7 @@
 //! raises only when its credential cannot be presented, worded when it is raised, kept out of line
 //! and outside the request-path marker.
 
-use busbar_plugin_abi::host::{level, Host, HostExt};
+use busbar_plugin_sdk::host::{level, HostExt};
 
 use crate::present::{Binding, Presentation, BEARER_HEADER};
 
@@ -70,7 +70,12 @@ pub(crate) fn line(binding: &Binding, presentation: &Presentation, cause: Cause)
 /// when a credential cannot be presented, never for a request that is served.
 #[cold]
 #[inline(never)]
-pub(crate) fn raise(h: &Host, binding: &Binding, presentation: &Presentation, cause: Cause) {
+pub(crate) fn raise(
+    h: &impl HostExt,
+    binding: &Binding,
+    presentation: &Presentation,
+    cause: Cause,
+) {
     let (number, text) = line(binding, presentation, cause);
     h.log_error(level::WARN, number, &text);
 }

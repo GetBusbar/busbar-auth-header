@@ -9,7 +9,7 @@
 
 use std::collections::BTreeMap;
 
-use busbar_plugin_abi::secure::SecureVec;
+use busbar_plugin_sdk::secure::SecureVec;
 use serde::Deserialize;
 
 /// `authorization: Bearer <credential>`.
