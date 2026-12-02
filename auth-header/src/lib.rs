@@ -11,6 +11,7 @@
 //! (the own credential is read through custody on each call).
 
 #![forbid(unsafe_code)]
+#![doc(test(attr(forbid(unsafe_code))))]
 #![deny(missing_docs)]
 
 // busbar:request-path
