@@ -83,3 +83,7 @@ mod test_support;
 #[cfg(test)]
 #[path = "tests/vocab_tests.rs"]
 mod vocab_tests;
+
+#[cfg(test)]
+#[path = "tests/rc1_promises.rs"]
+mod rc1_promises;
