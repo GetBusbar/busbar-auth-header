@@ -107,7 +107,7 @@ cargo test --workspace --locked
 
 The workspace runs unit tests, including checks against its own diagnostic catalogue. Behaviour
 through the plugin door (describe, open per style, the settings migration) is stated in
-`testing/conformance/cases.toml` and run by the engine's `busbar-plugin-conformance` against the
+`testing/conformance/cases.toml` and run by busbar-release's `busbar-release-plugin-conformance` (binary `busbar-plugin-conformance`) against the
 built dynamic library.
 
 ## License
