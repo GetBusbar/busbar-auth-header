@@ -18,7 +18,8 @@ pub(crate) mod diag {
     /// A static header, or a query parameter, omitted for invalid bytes (the named value,
     /// `header=` or `param=`, tells the two apart).
     pub const APIKEY_INVALID_BYTES: u16 = 4032;
-    /// A bearer omitted for invalid bytes.
+    /// An `authorization` credential (a bearer, or a basic binding's own password) omitted for
+    /// invalid bytes.
     pub const AUTH_INVALID_HEADER_BYTES: u16 = 4033;
 }
 

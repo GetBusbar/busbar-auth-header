@@ -329,6 +329,22 @@ fn wiped_drop_applies_the_zeroize_barrier_after_filling_the_slice() {
     );
 }
 
+/// Every staged copy of a credential is one that is wiped: the stack tiers stage in `Wiped`, the
+/// heap tier in a `SecureVec`.
+#[test]
+fn every_staged_credential_copy_is_wiped() {
+    let source: String = include_str!("../present.rs")
+        .chars()
+        .filter(|ch| !ch.is_whitespace())
+        .collect();
+    for staging in [
+        "letmutbuf=[0_u8;N];letstaged=Wiped(&mutbuf[..len]);fill(staged.0);f(staged.0);",
+        "letmutvalue=SecureVec::zeroed(len);fill(&mutvalue[..]);f(&value);",
+    ] {
+        assert!(source.contains(staging), "{staging}");
+    }
+}
+
 /// A basic binding of user `u` (as `open_binding` builds it).
 fn basic_u() -> Binding {
     let mut binding = uniform(Presentation::BEARER);

@@ -34,7 +34,7 @@ license = "Apache-2.0"
 publish = false
 repository = "https://github.com/GetBusbar/busbar-auth-header"
 
-# SDK-SAFE-TEST-HOST: the features that exist only for tests (plugin-checks 4). This workspace has none.
+# SDK-SAFE-TEST-HOST: the features that exist only for tests (plugin-checks 4): `golden`, the wire-golden recorder.
 [workspace.metadata.busbar]
 test-only-features = ["golden"]
 

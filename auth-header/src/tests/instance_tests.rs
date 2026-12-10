@@ -3,8 +3,8 @@
 
 //! THE INSTANCE over its pure parts: the config judgement (`Header::from_config`, shared by `check`
 //! and `open`) and the whole `outbound` answer (`answer`, over a real `Reply`), both credential
-//! modes. The Need-driven call and describe/open/close run through the SDK's auth suite in the
-//! plugin crate's `tests/suite.rs`.
+//! modes. The Need-driven call and describe/open/close run through the plugin crate's wire golden
+//! (`tests/wire_golden.rs`) and the conformance cases (`testing/conformance/cases.toml`).
 
 use super::*;
 
@@ -141,6 +141,49 @@ fn a_keyless_or_blank_credential_presents_nothing() {
     assert!(decoded.fields.is_empty());
     assert_eq!(decoded.facts, vec![CACHE_ZERO]);
     assert!(raised.is_none());
+}
+
+/// Only SP and HTAB padding is blank: a credential of other Unicode whitespace is presented as it
+/// came, with no trim selected.
+#[test]
+fn a_credential_of_other_unicode_whitespace_is_not_blank() {
+    for credential in ["\u{2003}", "\u{a0}", "\u{3000}", " \u{2003}"] {
+        let (decoded, raised) = own(&header(style::BEARER, "{}"), credential.as_bytes()).unwrap();
+        assert_eq!(
+            decoded.fields,
+            vec![(
+                SET_HEADER,
+                "authorization".to_string(),
+                format!("Bearer {credential}")
+            )],
+            "{credential:?}"
+        );
+        assert!(raised.is_none(), "{credential:?}");
+    }
+}
+
+/// A put the reply refuses (`Full`) fails the answer: neither the field nor the cache fact is
+/// dropped while the call reports success.
+#[test]
+fn a_put_the_reply_refuses_fails_the_answer() {
+    for (name, settings) in [(style::BEARER, "{}"), (style::QUERY_KEY, "{}")] {
+        let h = header(name, settings);
+        let mut puts = 0;
+        let answered = answer(&h.binding, Source::Own(b"sk-1"), |put| {
+            puts += 1;
+            match put {
+                Put::CacheS(_) => Ok(()),
+                Put::Header(..) | Put::Query(..) => Err(Full),
+            }
+        });
+        assert!(answered.is_err(), "{name}: a refused field");
+        assert_eq!(puts, 1, "{name}: nothing is put after the refused field");
+        let answered = answer(&h.binding, Source::Own(b"sk-1"), |put| match put {
+            Put::CacheS(_) => Err(Full),
+            Put::Header(..) | Put::Query(..) => Ok(()),
+        });
+        assert!(answered.is_err(), "{name}: a refused cache fact");
+    }
 }
 
 /// A caller's `authorization` credential loses its `Bearer ` scheme word and is presented in the
