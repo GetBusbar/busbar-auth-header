@@ -357,7 +357,7 @@ fn bind(style: &str, m: &Settings<'_>) -> Result<Binding, Refusal> {
     Ok(indexed(families, own, passthrough, false))
 }
 
-/// Index `families` by prefix, keeping the first row for each prefix and the longest prefix length.
+/// Index `families` by prefix, keeping the first row for each prefix and the distinct prefix lengths.
 pub(crate) fn indexed(
     families: Vec<Family>,
     own: Presentation,
@@ -365,19 +365,24 @@ pub(crate) fn indexed(
     query: bool,
 ) -> Binding {
     let mut by_prefix = BTreeMap::new();
-    let mut longest = 0;
     for (row, family) in families.into_iter().enumerate() {
-        longest = longest.max(family.prefix.len());
         by_prefix
             .entry(family.prefix)
             .or_insert((row, family.presented));
     }
+    let mut prefix_lengths: Vec<_> = by_prefix
+        .keys()
+        .map(String::len)
+        .filter(|&n| n != 0)
+        .collect();
+    prefix_lengths.sort_unstable();
+    prefix_lengths.dedup();
     Binding {
         families: by_prefix,
         own,
         passthrough,
         query,
-        longest,
+        prefix_lengths,
         user: None,
     }
 }

@@ -125,8 +125,8 @@ pub struct Binding {
     pub(crate) passthrough: Option<Presentation>,
     /// Whether the field is a query parameter ([`QUERY_KEY`]), not a header.
     pub(crate) query: bool,
-    /// The byte length of the longest family prefix: no longer probe can match a row.
-    pub(crate) longest: usize,
+    /// Sorted, distinct byte lengths of nonempty family prefixes.
+    pub(crate) prefix_lengths: Vec<usize>,
     /// [`BASIC`]'s user: the own credential is its password, presented as
     /// `authorization: Basic <base64(user:password)>`. `None` for every other style.
     pub(crate) user: Option<String>,
@@ -142,14 +142,16 @@ impl Binding {
     ) -> (&Presentation, Option<&'a str>) {
         let trimmed = (!self.families.is_empty()).then(|| credential.trim_start());
         if let Some(trimmed) = trimmed {
-            // Probe nonempty prefixes on char boundaries. The lowest matching row wins.
-            let ends = trimmed
-                .char_indices()
-                .map(|(at, c)| at + c.len_utf8())
-                .take_while(|&end| end <= self.longest);
+            // Probe configured lengths on char boundaries. The lowest matching row wins.
             let mut best = None;
-            for end in ends {
-                let Some((row, presentation)) = self.families.get(&trimmed[..end]) else {
+            for &end in &self.prefix_lengths {
+                if end > trimmed.len() {
+                    break;
+                }
+                let Some(prefix) = trimmed.get(..end) else {
+                    continue;
+                };
+                let Some((row, presentation)) = self.families.get(prefix) else {
                     continue;
                 };
                 if *row == 0 {

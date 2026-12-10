@@ -249,6 +249,55 @@ fn the_first_family_row_wins_when_a_prefix_is_repeated() {
     }
 }
 
+#[test]
+fn family_probes_skip_inside_utf8_characters_and_keep_the_first_matching_row() {
+    let s = scheme(
+        vec![
+            Family {
+                prefix: "é🦀".into(),
+                presented: Presentation::raw("x-narrow"),
+            },
+            Family {
+                prefix: "a".into(),
+                presented: Presentation::raw("x-ascii"),
+            },
+            Family {
+                prefix: "abc".into(),
+                presented: Presentation::raw("x-ascii"),
+            },
+            Family {
+                prefix: "é".into(),
+                presented: Presentation::raw("x-broad"),
+            },
+            Family {
+                prefix: "é".into(),
+                presented: Presentation::raw("x-duplicate"),
+            },
+            Family {
+                prefix: "xy".into(),
+                presented: Presentation::raw("x-other"),
+            },
+        ],
+        Presentation::raw("x-own"),
+        Presentation::BEARER,
+    );
+    assert_eq!(s.prefix_lengths, [1, 2, 3, 6]);
+    for (credential, header) in [
+        ("  \u{2003}é🦀x", "x-narrow"),
+        ("é🦞x", "x-broad"),
+        ("é", "x-broad"),
+        ("🦀", "x-own"),
+        ("", ""),
+    ] {
+        let fields = s.fields(credential, Mode::Own);
+        if header.is_empty() {
+            assert!(fields.is_empty());
+        } else {
+            assert_eq!(fields, [(header.to_owned(), credential.to_owned())]);
+        }
+    }
+}
+
 /// The family table reads as settings data, exactly the shape the kernel resolves at seal.
 #[test]
 fn a_family_table_reads_from_settings_json() {
