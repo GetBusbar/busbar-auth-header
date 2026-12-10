@@ -537,3 +537,59 @@ fn an_instances_debug_never_prints_a_credential() {
 fn the_four_styles_are_the_described_ones() {
     assert_eq!(STYLES, ["bearer", "api-key", "query-key", "basic"]);
 }
+
+/// RFC 7617 forbids control characters (including HTAB) in Basic passwords: an own Basic password
+/// containing HTAB is omitted and raises the existing invalid-header-bytes diagnostic.
+#[test]
+fn basic_password_with_htab_is_omitted_and_raises_invalid_bytes_diagnostic() {
+    let h = header(style::BASIC, r#"{"user":"alice"}"#);
+    let (decoded, raised) = own(&h, b"pass\tword").unwrap();
+    assert!(decoded.fields.is_empty());
+    assert_eq!(decoded.facts, vec![CACHE_ZERO]);
+    let raised = raised.expect("a note is raised");
+    assert_eq!(raised.number, diag::AUTH_INVALID_HEADER_BYTES);
+    assert!(!raised.text.contains("pass"), "{}", raised.text);
+}
+
+/// Canonical `Bearer <token>` passthrough emits the borrowed input header slice directly without
+/// restaging, while non-canonical scheme casing still rewrites to `Bearer `.
+#[test]
+fn canonical_bearer_passthrough_borrows_original_value_without_restaging() {
+    let h = header(style::BEARER, "{}");
+    let big = format!("Bearer {}", "k".repeat(5000));
+    for raw in [&b"Bearer caller-token"[..], big.as_bytes()] {
+        let mut emitted_ptr = None;
+        let mut emitted_val = Vec::new();
+        let raised = answer(
+            &h.binding,
+            Source::Caller {
+                header: "authorization",
+                value: raw,
+            },
+            |put| {
+                if let Put::Header(name, val) = put {
+                    assert_eq!(name, "authorization");
+                    emitted_ptr = Some((val.as_ptr(), val.len()));
+                    emitted_val.extend_from_slice(val);
+                }
+                Ok(())
+            },
+        )
+        .expect("answered");
+        assert!(raised.is_none());
+        assert_eq!(emitted_ptr, Some((raw.as_ptr(), raw.len())));
+        assert_eq!(emitted_val, raw);
+    }
+
+    // Non-canonical scheme casing still rewrites to `Bearer `.
+    let (decoded, raised) = lent(&h, "authorization", b"bEaReR caller-token");
+    assert_eq!(
+        decoded.fields,
+        vec![(
+            SET_HEADER,
+            "authorization".into(),
+            "Bearer caller-token".into()
+        )]
+    );
+    assert!(raised.is_none());
+}

@@ -416,16 +416,23 @@ fn basic_presentation_preserves_credentials_beyond_the_stack_buffer() {
     }
 }
 
-/// Every key the wire admits is presented as basic in own mode, nothing for the rest; a caller's
-/// key forwards as a bearer.
+/// Every key RFC 7617 admits (no ASCII control bytes, including HTAB) is presented as basic in own
+/// mode, nothing for the rest; a caller's key forwards as a bearer under the HTTP header-value rule.
 #[test]
 fn basic_builder_presents_every_admitted_key_and_forwards_a_callers_as_a_bearer() {
     for &(key, legal) in KEY_VECTORS {
+        let basic_legal = legal && !key.bytes().any(|b| b.is_ascii_control());
         let presented = basic_u().fields(key, Mode::Own);
         match presented.as_slice() {
-            [] => assert!(!legal || key.is_empty(), "the basic style, key {key:?}"),
+            [] => assert!(
+                !basic_legal || key.is_empty(),
+                "the basic style, key {key:?}"
+            ),
             [(name, value)] => {
-                assert!(legal && !key.is_empty(), "the basic style, key {key:?}");
+                assert!(
+                    basic_legal && !key.is_empty(),
+                    "the basic style, key {key:?}"
+                );
                 assert_eq!(name, "authorization");
                 assert!(value.starts_with("Basic dT"), "{value}");
                 assert!(!value.contains(key), "{value}");
