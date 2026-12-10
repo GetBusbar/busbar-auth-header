@@ -67,16 +67,20 @@ pub(crate) enum Source<'a> {
 }
 
 /// The credential inside the lent value: an `authorization` value loses its `Bearer ` scheme word,
-/// any other header's value is the credential as it came.
-fn caller_token<'a>(header: &str, value: &'a [u8]) -> &'a [u8] {
+/// any other header's value is the credential as it came. Also returns the borrowed original value
+/// when `header` is `authorization` and its prefix is already the canonical `Bearer ` spelling.
+fn caller_token<'a>(header: &str, value: &'a [u8]) -> (&'a [u8], Option<&'a [u8]>) {
     if header.eq_ignore_ascii_case(BEARER_HEADER) {
         if let Some((scheme, token)) = value.split_at_checked(BEARER_PREFIX.len()) {
+            if scheme == BEARER_PREFIX {
+                return (token, Some(value));
+            }
             if scheme.eq_ignore_ascii_case(BEARER_PREFIX) {
-                return token;
+                return (token, None);
             }
         }
     }
-    value
+    (value, None)
 }
 
 /// What an answer puts, in order: the one field the credential presents (a header, or for `query-key` a query
@@ -104,17 +108,17 @@ pub(crate) fn answer<'a>(
     source: Source<'_>,
     mut put: impl FnMut(Put<'_>) -> Result<(), Full>,
 ) -> Result<Raised<'a>, Fail> {
-    let (credential, mode) = match source {
+    let (credential, mode, canonical_bearer) = match source {
         Source::Own(bytes) => {
             let credential = std::str::from_utf8(bytes).map_err(|_| {
                 Fail::refused_because(refused::R_CONFIG, "credential: the credential is not UTF-8")
             })?;
-            (credential, Mode::Own)
+            (credential, Mode::Own, None)
         }
         Source::Caller { header, value } => {
-            let token = caller_token(header, value);
+            let (token, canonical_bearer) = caller_token(header, value);
             match std::str::from_utf8(token) {
-                Ok(credential) => (credential, Mode::Passthrough),
+                Ok(credential) => (credential, Mode::Passthrough, canonical_bearer),
                 Err(_) => {
                     // Its valid lead selects the family row, as its whole text would: no copy of
                     // the credential is made to word a diagnostic.
@@ -127,13 +131,14 @@ pub(crate) fn answer<'a>(
         }
     };
     let mut written = Ok(());
-    let presented = binding.present(credential, mode, |name, value| {
-        written = put(if binding.query {
-            Put::Query(name, value)
-        } else {
-            Put::Header(name, value)
+    let presented =
+        binding.present_with_bearer(credential, mode, canonical_bearer, |name, value| {
+            written = put(if binding.query {
+                Put::Query(name, value)
+            } else {
+                Put::Header(name, value)
+            });
         });
-    });
     written?;
     put(Put::CacheS(0))?;
     Ok(match presented {
