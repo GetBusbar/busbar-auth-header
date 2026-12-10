@@ -174,10 +174,23 @@ impl Binding {
 
     /// Present `credential` in `mode` BY REFERENCE, in one pass: `emit(name, value)` once, or never
     /// (no credential, or one that cannot be presented).
+    #[cfg(test)]
     pub fn present(
         &self,
         credential: &str,
         mode: Mode,
+        emit: impl FnOnce(&str, &[u8]),
+    ) -> Presented<'_> {
+        self.present_with_bearer(credential, mode, None, emit)
+    }
+
+    /// Present `credential` in `mode` BY REFERENCE, reusing `canonical_bearer` when the selected
+    /// presentation is Bearer and the caller's original header already carried exact `Bearer `.
+    pub(crate) fn present_with_bearer(
+        &self,
+        credential: &str,
+        mode: Mode,
+        canonical_bearer: Option<&[u8]>,
         emit: impl FnOnce(&str, &[u8]),
     ) -> Presented<'_> {
         // Blank but for optional whitespace (SP and HTAB, RFC 9110 §5.6.3) is no credential.
@@ -203,9 +216,22 @@ impl Binding {
             // A basic binding reads no family table and no presentation setting, so its own
             // credential is always presented here; a caller's forwards as a bearer.
             (None, Mode::Own, Some(user)) => {
+                // RFC 7617 §2 forbids ASCII control characters (including HTAB) in Basic passwords.
+                if value
+                    .bytes()
+                    .fold(false, |ctl, b| ctl | b.is_ascii_control())
+                {
+                    return Presented::Unpresentable(presentation);
+                }
                 with_basic(user, value, |basic| emit(BEARER_HEADER, basic));
             }
-            (None, ..) => with_bearer(value, |bearer| emit(BEARER_HEADER, bearer)),
+            (None, ..) => {
+                if let Some(bearer) = canonical_bearer {
+                    emit(BEARER_HEADER, bearer);
+                } else {
+                    with_bearer(value, |bearer| emit(BEARER_HEADER, bearer));
+                }
+            }
         }
         Presented::Sent
     }
