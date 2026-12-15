@@ -18,16 +18,19 @@ struct Raised {
     text: String,
 }
 
-/// One answer, decoded, and the diagnostic it raised, worded as the call logs it.
-fn worded(
-    h: &Header,
-    (decoded, raised): (Decoded, super::Raised<'_>),
-) -> (Decoded, Option<Raised>) {
-    let raised = raised.map(|(presentation, cause)| {
+/// One failed answer, with its refusal and worded diagnostic (if any).
+#[derive(Debug)]
+struct Failed {
+    fail: Fail,
+    raised: Option<Raised>,
+}
+
+/// Word a raised diagnostic as the call logs it.
+fn worded(h: &Header, raised: super::Raised<'_>) -> Option<Raised> {
+    raised.map(|(presentation, cause)| {
         let (number, text) = crate::cold::line(&h.binding, presentation, cause);
         Raised { number, text }
-    });
-    (decoded, raised)
+    })
 }
 
 /// One answer, decoded: the fields it presented as `(tag, name, value)` and its facts.
@@ -37,24 +40,27 @@ struct Decoded {
     facts: Vec<(u32, u64)>,
 }
 
-/// The answer to `source`, collected as its puts, and the diagnostic it raised.
+/// The answer to `source`, collected as its puts, or the refusal and diagnostic it raised.
+#[allow(clippy::result_large_err)]
 fn run<'a>(
     binding: &'a crate::present::Binding,
     source: Source<'_>,
-) -> Result<(Decoded, super::Raised<'a>), Fail> {
+) -> Result<Decoded, (Decoded, AnswerError<'a>)> {
     let mut decoded = Decoded {
         fields: Vec::new(),
         facts: Vec::new(),
     };
-    let raised = answer(binding, source, |put| {
+    match answer(binding, source, |put| {
         match put {
             Put::Header(name, value) => decoded.fields.push((SET_HEADER, name.into(), text(value))),
             Put::Query(name, value) => decoded.fields.push((SET_QUERY, name.into(), text(value))),
             Put::CacheS(seconds) => decoded.facts.push((CACHE_S, seconds)),
         }
         Ok(())
-    })?;
-    Ok((decoded, raised))
+    }) {
+        Ok(()) => Ok(decoded),
+        Err(err) => Err((decoded, err)),
+    }
 }
 
 fn text(value: &[u8]) -> String {
@@ -77,19 +83,38 @@ fn refusal(config: &str) -> (u32, String) {
     (fail.code(), fail.text().to_string())
 }
 
-fn own(h: &Header, credential: &[u8]) -> Result<(Decoded, Option<Raised>), Fail> {
-    run(&h.binding, Source::Own(credential)).map(|answered| worded(h, answered))
+fn own(h: &Header, credential: &[u8]) -> Result<Decoded, Failed> {
+    run(&h.binding, Source::Own(credential)).map_err(|(decoded, err)| {
+        assert!(
+            decoded.fields.is_empty(),
+            "a refused own credential must never emit auth fields: {decoded:?}"
+        );
+        Failed {
+            fail: err.fail,
+            raised: worded(h, err.raised),
+        }
+    })
 }
 
-fn lent(h: &Header, name: &str, value: &[u8]) -> (Decoded, Option<Raised>) {
+fn lent_result(h: &Header, name: &str, value: &[u8]) -> Result<Decoded, Failed> {
     let source = Source::Caller {
         header: name,
         value,
     };
-    worded(
-        h,
-        run(&h.binding, source).expect("a lent credential is answered"),
-    )
+    run(&h.binding, source).map_err(|(decoded, err)| {
+        assert!(
+            decoded.fields.is_empty(),
+            "a refused caller credential must never emit auth fields: {decoded:?}"
+        );
+        Failed {
+            fail: err.fail,
+            raised: worded(h, err.raised),
+        }
+    })
+}
+
+fn lent(h: &Header, name: &str, value: &[u8]) -> Decoded {
+    lent_result(h, name, value).expect("a valid lent credential is answered")
 }
 
 const CACHE_ZERO: (u32, u64) = (CACHE_S, 0);
@@ -121,7 +146,7 @@ fn each_style_presents_the_own_credential_and_states_cache_zero() {
         ),
     ];
     for (name, settings, tag, field, value) in cases {
-        let (decoded, raised) = own(&header(name, settings), b"sk-1").unwrap();
+        let decoded = own(&header(name, settings), b"sk-1").unwrap();
         assert_eq!(
             decoded,
             Decoded {
@@ -130,17 +155,15 @@ fn each_style_presents_the_own_credential_and_states_cache_zero() {
             },
             "{name}"
         );
-        assert!(raised.is_none(), "{name}");
     }
 }
 
 /// A keyless binding, and a blank credential, present nothing and raise nothing.
 #[test]
 fn a_keyless_or_blank_credential_presents_nothing() {
-    let (decoded, raised) = own(&header(style::BEARER, "{}"), b"").unwrap();
+    let decoded = own(&header(style::BEARER, "{}"), b"").unwrap();
     assert!(decoded.fields.is_empty());
     assert_eq!(decoded.facts, vec![CACHE_ZERO]);
-    assert!(raised.is_none());
 }
 
 /// Only SP and HTAB padding is blank: a credential of other Unicode whitespace is presented as it
@@ -148,7 +171,7 @@ fn a_keyless_or_blank_credential_presents_nothing() {
 #[test]
 fn a_credential_of_other_unicode_whitespace_is_not_blank() {
     for credential in ["\u{2003}", "\u{a0}", "\u{3000}", " \u{2003}"] {
-        let (decoded, raised) = own(&header(style::BEARER, "{}"), credential.as_bytes()).unwrap();
+        let decoded = own(&header(style::BEARER, "{}"), credential.as_bytes()).unwrap();
         assert_eq!(
             decoded.fields,
             vec![(
@@ -158,7 +181,6 @@ fn a_credential_of_other_unicode_whitespace_is_not_blank() {
             )],
             "{credential:?}"
         );
-        assert!(raised.is_none(), "{credential:?}");
     }
 }
 
@@ -190,7 +212,7 @@ fn a_put_the_reply_refuses_fails_the_answer() {
 /// bound style; any other header's value is the credential as it came.
 #[test]
 fn a_callers_credential_is_presented_in_the_bound_style() {
-    let (decoded, raised) = lent(
+    let decoded = lent(
         &header(style::BEARER, "{}"),
         "authorization",
         b"Bearer caller-token",
@@ -204,22 +226,21 @@ fn a_callers_credential_is_presented_in_the_bound_style() {
         )]
     );
     assert_eq!(decoded.facts, vec![CACHE_ZERO]);
-    assert!(raised.is_none());
 
-    let (decoded, _) = lent(&header(style::API_KEY, "{}"), "x-api-key", b"caller-key");
+    let decoded = lent(&header(style::API_KEY, "{}"), "x-api-key", b"caller-key");
     assert_eq!(
         decoded.fields,
         vec![(SET_HEADER, "api-key".into(), "caller-key".into())]
     );
 
-    let (decoded, _) = lent(
+    let decoded = lent(
         &header(style::QUERY_KEY, r#"{"param":"key"}"#),
         "aUtHoRiZaTiOn",
         b"bEaReR q",
     );
     assert_eq!(decoded.fields, vec![(SET_QUERY, "key".into(), "q".into())]);
 
-    let (decoded, raised) = lent(
+    let decoded = lent(
         &header(style::API_KEY, "{}"),
         "x-api-key",
         b"Bearer caller-token",
@@ -228,7 +249,6 @@ fn a_callers_credential_is_presented_in_the_bound_style() {
         decoded.fields,
         vec![(SET_HEADER, "api-key".into(), "Bearer caller-token".into())]
     );
-    assert!(raised.is_none());
 }
 
 /// An `authorization` value shorter than the scheme word, holding only the scheme word, or holding
@@ -245,29 +265,28 @@ fn a_callers_authorization_value_without_a_bearer_scheme_is_presented_as_it_came
         ("Bearer  \t", None),
         ("", None),
     ] {
-        let (decoded, raised) = lent(&h, "authorization", value.as_bytes());
+        let decoded = lent(&h, "authorization", value.as_bytes());
         let expected: Vec<_> = presented
             .map(|v| (SET_HEADER, "api-key".to_string(), v.to_string()))
             .into_iter()
             .collect();
         assert_eq!(decoded.fields, expected, "{value:?}");
         assert_eq!(decoded.facts, vec![CACHE_ZERO], "{value:?}");
-        assert!(raised.is_none(), "{value:?}");
     }
 }
 
-/// A credential no header value may carry is omitted and raises its declared number, naming the
-/// header and never the bytes; a caller credential that is not UTF-8 says so.
+/// A credential no header value may carry fails closed (never forwarding unauthenticated) and
+/// raises its declared number, naming the header and never the bytes; a caller credential that is
+/// not UTF-8 says so.
 #[test]
-fn an_unpresentable_credential_is_omitted_and_raises_its_number() {
-    let (decoded, raised) = own(
+fn an_unpresentable_credential_fails_closed_and_raises_its_number() {
+    let err = own(
         &header(style::API_KEY, r#"{"header":"x-api-key"}"#),
         b"zzq\n",
     )
-    .unwrap();
-    assert!(decoded.fields.is_empty());
-    assert_eq!(decoded.facts, vec![CACHE_ZERO]);
-    let raised = raised.expect("a note is raised");
+    .expect_err("own credential with trailing newline must fail closed");
+    assert_eq!(err.fail.code(), refused::R_CONFIG);
+    let raised = err.raised.expect("a note is raised");
     assert_eq!(raised.number, diag::APIKEY_INVALID_BYTES);
     assert!(raised.text.contains("x-api-key"), "{}", raised.text);
     assert!(
@@ -276,29 +295,33 @@ fn an_unpresentable_credential_is_omitted_and_raises_its_number() {
         raised.text
     );
 
-    let (decoded, raised) = own(&header(style::QUERY_KEY, r#"{"param":"key"}"#), b"k\n").unwrap();
-    assert!(decoded.fields.is_empty());
-    let raised = raised.expect("a note is raised");
+    let err = own(&header(style::QUERY_KEY, r#"{"param":"key"}"#), b"k\n")
+        .expect_err("own query-key with newline must fail closed");
+    assert_eq!(err.fail.code(), refused::R_CONFIG);
+    let raised = err.raised.expect("a note is raised");
     assert_eq!(raised.number, diag::APIKEY_INVALID_BYTES);
     assert!(raised.text.contains("param=key"), "{}", raised.text);
 
-    let (_, raised) = lent(
+    let err = lent_result(
         &header(style::BEARER, "{}"),
         "authorization",
         b"Bearer a\nb",
-    );
+    )
+    .expect_err("caller credential with newline must fail closed");
+    assert_eq!(err.fail.code(), refused::R_BAD_CREDENTIAL);
     assert_eq!(
-        raised.expect("a note").number,
+        err.raised.expect("a note").number,
         diag::AUTH_INVALID_HEADER_BYTES
     );
 
-    let (decoded, raised) = lent(
+    let err = lent_result(
         &header(style::BEARER, "{}"),
         "x-api-key",
         &[0xff, 0xfe, b'x'],
-    );
-    assert!(decoded.fields.is_empty());
-    let raised = raised.expect("a note");
+    )
+    .expect_err("non-UTF-8 caller credential must fail closed");
+    assert_eq!(err.fail.code(), refused::R_BAD_CREDENTIAL);
+    let raised = err.raised.expect("a note");
     assert_eq!(raised.number, diag::AUTH_INVALID_HEADER_BYTES);
     assert!(raised.text.contains("not valid UTF-8"), "{}", raised.text);
 }
@@ -320,9 +343,10 @@ fn omission_warnings_name_the_field_without_predicting_a_401() {
         ),
     ];
     for (name, settings, field) in cases {
-        let (decoded, raised) = own(&header(name, settings), b"demo-key\n").unwrap();
-        assert!(decoded.fields.is_empty(), "{name}");
-        let text = raised.expect("a note is raised").text;
+        let err = own(&header(name, settings), b"demo-key\n")
+            .expect_err("unpresentable own credential must fail closed");
+        assert_eq!(err.fail.code(), refused::R_CONFIG, "{name}");
+        let text = err.raised.expect("a note is raised").text;
         assert!(text.contains("omitting") && text.ends_with(field), "{text}");
         assert!(!text.contains("401"), "{text}");
     }
@@ -374,9 +398,10 @@ fn the_diagnostic_lines_are_worded_exactly() {
             (&b"fam-key\n"[..], byte),
             (&b"fam-key\xff"[..], "not valid UTF-8"),
         ] {
-            let (decoded, raised) = lent(&h, "x-api-key", credential);
-            assert!(decoded.fields.is_empty(), "{name}");
-            let raised = raised.expect("a note is raised");
+            let err = lent_result(&h, "x-api-key", credential)
+                .expect_err("unpresentable caller credential must fail closed");
+            assert_eq!(err.fail.code(), refused::R_BAD_CREDENTIAL, "{name}");
+            let raised = err.raised.expect("a note is raised");
             assert_eq!(raised.number, number, "{name}");
             assert_eq!(raised.text, format!("{head}{why}{tail}"), "{name}");
         }
@@ -389,10 +414,10 @@ fn an_invalid_utf8_caller_with_no_matching_family_names_the_passthrough_header()
         style::API_KEY,
         r#"{"families":[{"prefix":"fam-","header":"x-family"}],"own":{"header":"x-own"},"passthrough":{"header":"x-caller"}}"#,
     );
-    let (decoded, raised) = lent(&h, "x-inbound", b"other-key\xff");
-    assert!(decoded.fields.is_empty());
-    assert_eq!(decoded.facts, vec![CACHE_ZERO]);
-    let raised = raised.expect("a note is raised");
+    let err = lent_result(&h, "x-inbound", b"other-key\xff")
+        .expect_err("non-UTF-8 caller credential must fail closed");
+    assert_eq!(err.fail.code(), refused::R_BAD_CREDENTIAL);
+    let raised = err.raised.expect("a note is raised");
     assert_eq!(raised.number, diag::CREDENTIAL_INVALID_BYTES);
     assert_eq!(
         raised.text,
@@ -404,9 +429,10 @@ fn an_invalid_utf8_caller_with_no_matching_family_names_the_passthrough_header()
 /// An own credential that is not UTF-8 is REFUSED R_CONFIG, naming the field only.
 #[test]
 fn an_own_credential_that_is_not_utf8_is_refused() {
-    let fail = own(&header(style::BEARER, "{}"), &[0xff]).expect_err("refused");
-    assert_eq!(fail.code(), refused::R_CONFIG);
-    assert_eq!(fail.text(), "credential: the credential is not UTF-8");
+    let err = own(&header(style::BEARER, "{}"), &[0xff]).expect_err("refused");
+    assert_eq!(err.fail.code(), refused::R_CONFIG);
+    assert_eq!(err.fail.text(), "credential: the credential is not UTF-8");
+    assert!(err.raised.is_none());
 }
 
 #[test]
@@ -539,16 +565,32 @@ fn the_four_styles_are_the_described_ones() {
 }
 
 /// RFC 7617 forbids control characters (including HTAB) in Basic passwords: an own Basic password
-/// containing HTAB is omitted and raises the existing invalid-header-bytes diagnostic.
+/// containing HTAB fails closed with `R_CONFIG` and raises the invalid-header-bytes diagnostic.
 #[test]
-fn basic_password_with_htab_is_omitted_and_raises_invalid_bytes_diagnostic() {
+fn basic_password_with_htab_fails_closed_and_raises_invalid_bytes_diagnostic() {
     let h = header(style::BASIC, r#"{"user":"alice"}"#);
-    let (decoded, raised) = own(&h, b"pass\tword").unwrap();
-    assert!(decoded.fields.is_empty());
-    assert_eq!(decoded.facts, vec![CACHE_ZERO]);
-    let raised = raised.expect("a note is raised");
+    let err = own(&h, b"pass\tword").expect_err("Basic password with HTAB must fail closed");
+    assert_eq!(err.fail.code(), refused::R_CONFIG);
+    let raised = err.raised.expect("a note is raised");
     assert_eq!(raised.number, diag::AUTH_INVALID_HEADER_BYTES);
     assert!(!raised.text.contains("pass"), "{}", raised.text);
+}
+
+/// A mounted secret carrying a trailing newline (e.g. a Kubernetes secret file) fails closed with
+/// `R_CONFIG` across every style rather than silently omitting the auth header and returning `Ok`.
+#[test]
+fn mounted_secret_with_trailing_newline_fails_closed_across_all_styles() {
+    for (name, settings) in [
+        (style::BEARER, "{}"),
+        (style::API_KEY, r#"{"header":"x-api-key"}"#),
+        (style::QUERY_KEY, r#"{"param":"key"}"#),
+        (style::BASIC, r#"{"user":"svc"}"#),
+    ] {
+        let err = own(&header(name, settings), b"sk-mounted-secret\n")
+            .expect_err("trailing newline in own secret must fail closed");
+        assert_eq!(err.fail.code(), refused::R_CONFIG, "{name}");
+        assert!(err.raised.is_some(), "{name}");
+    }
 }
 
 /// Canonical `Bearer <token>` passthrough emits the borrowed input header slice directly without
@@ -560,7 +602,7 @@ fn canonical_bearer_passthrough_borrows_original_value_without_restaging() {
     for raw in [&b"Bearer caller-token"[..], big.as_bytes()] {
         let mut emitted_ptr = None;
         let mut emitted_val = Vec::new();
-        let raised = answer(
+        answer(
             &h.binding,
             Source::Caller {
                 header: "authorization",
@@ -576,13 +618,12 @@ fn canonical_bearer_passthrough_borrows_original_value_without_restaging() {
             },
         )
         .expect("answered");
-        assert!(raised.is_none());
         assert_eq!(emitted_ptr, Some((raw.as_ptr(), raw.len())));
         assert_eq!(emitted_val, raw);
     }
 
     // Non-canonical scheme casing still rewrites to `Bearer `.
-    let (decoded, raised) = lent(&h, "authorization", b"bEaReR caller-token");
+    let decoded = lent(&h, "authorization", b"bEaReR caller-token");
     assert_eq!(
         decoded.fields,
         vec![(
@@ -591,5 +632,4 @@ fn canonical_bearer_passthrough_borrows_original_value_without_restaging() {
             "Bearer caller-token".into()
         )]
     );
-    assert!(raised.is_none());
 }
