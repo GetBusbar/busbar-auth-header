@@ -94,20 +94,45 @@ pub(crate) enum Put<'a> {
 /// The presentation that could not present the credential (with why), if any: the caller logs its diagnostic.
 pub(crate) type Raised<'a> = Option<(&'a Presentation, Cause)>;
 
+/// Why [`answer`] failed: the refusal returned to core, plus the diagnostic to log before
+/// returning it when the failure came from an unpresentable credential.
+#[derive(Debug)]
+pub(crate) struct AnswerError<'a> {
+    pub(crate) fail: Fail,
+    pub(crate) raised: Raised<'a>,
+}
+
+impl From<Fail> for AnswerError<'_> {
+    fn from(fail: Fail) -> Self {
+        Self { fail, raised: None }
+    }
+}
+
+impl From<Full> for AnswerError<'_> {
+    fn from(full: Full) -> Self {
+        Self {
+            fail: Fail::from(full),
+            raised: None,
+        }
+    }
+}
+
 /// The whole `outbound` answer for one call: the field the credential presents (none for a keyless
-/// binding, a blank credential or one no header value may carry), a header or, for `query-key`, a query
-/// parameter, then `F_CACHE_S = 0`. Every style here is `STYLE_PER_REQUEST`, so core never caches the value
-/// and ignores the fact; the answer still states it.
+/// binding or a blank credential), a header or, for `query-key`, a query parameter, then
+/// `F_CACHE_S = 0`. Every style here is `STYLE_PER_REQUEST`, so core never caches the value and
+/// ignores the fact; the answer still states it.
 ///
 /// # Errors
 ///
-/// REFUSED R_CONFIG for an own credential that is not UTF-8; `Full` converted when the answer
+/// REFUSED `R_CONFIG` when an own credential is not UTF-8 or contains illegal HTTP header/query
+/// bytes (fail closed rather than forwarding unauthenticated); REFUSED `R_BAD_CREDENTIAL` when a
+/// caller credential is not UTF-8 or contains illegal bytes; `Full` converted when the answer
 /// passes the reply's limit.
 pub(crate) fn answer<'a>(
     binding: &'a Binding,
     source: Source<'_>,
     mut put: impl FnMut(Put<'_>) -> Result<(), Full>,
-) -> Result<Raised<'a>, Fail> {
+) -> Result<(), AnswerError<'a>> {
     let (credential, mode, canonical_bearer) = match source {
         Source::Own(bytes) => {
             let credential = std::str::from_utf8(bytes).map_err(|_| {
@@ -124,8 +149,13 @@ pub(crate) fn answer<'a>(
                     // the credential is made to word a diagnostic.
                     let lead = token.utf8_chunks().next().map_or("", |chunk| chunk.valid());
                     let (presentation, _) = binding.presentation(lead, Mode::Passthrough);
-                    put(Put::CacheS(0))?;
-                    return Ok(Some((presentation, Cause::NotUtf8)));
+                    return Err(AnswerError {
+                        fail: Fail::refused_because(
+                            refused::R_BAD_CREDENTIAL,
+                            "credential: the caller credential is not UTF-8",
+                        ),
+                        raised: Some((presentation, Cause::NotUtf8)),
+                    });
                 }
             }
         }
@@ -140,11 +170,28 @@ pub(crate) fn answer<'a>(
             });
         });
     written?;
-    put(Put::CacheS(0))?;
-    Ok(match presented {
-        Presented::Unpresentable(presentation) => Some((presentation, Cause::InvalidByte)),
-        Presented::Sent | Presented::Absent => None,
-    })
+    match presented {
+        Presented::Unpresentable(presentation) => {
+            let fail = match mode {
+                Mode::Own => Fail::refused_because(
+                    refused::R_CONFIG,
+                    "credential: the credential contains invalid header bytes",
+                ),
+                Mode::Passthrough => Fail::refused_because(
+                    refused::R_BAD_CREDENTIAL,
+                    "credential: the caller credential contains invalid header bytes",
+                ),
+            };
+            Err(AnswerError {
+                fail,
+                raised: Some((presentation, Cause::InvalidByte)),
+            })
+        }
+        Presented::Sent | Presented::Absent => {
+            put(Put::CacheS(0))?;
+            Ok(())
+        }
+    }
 }
 
 /// One plugin instance: one bound style and the credential's handle, and, when `open` converted a
@@ -181,7 +228,19 @@ impl Header {
             .map(|value| value.as_raw_str().as_bytes());
         let opened = opening::open_binding(&config.style, settings)
             .map_err(|lines| Fail::refused_because(refused::R_CONFIG, lines))?;
-        let secret = config.credential.map(|c| c.n);
+        let secret = match config.credential {
+            Some(c) if (1..=65535).contains(&c.n) => Some(c.n),
+            Some(c) => {
+                return Err(Fail::refused_format(
+                    refused::R_CONFIG,
+                    format_args!(
+                        "config: credential.$secret {} is out of range (expected 1..=65535)",
+                        c.n
+                    ),
+                ));
+            }
+            None => None,
+        };
         let mut header = Self {
             binding: opened.binding,
             secret: secret.map(SecretHandle),
@@ -258,18 +317,21 @@ impl Auth for Header {
                 answer(&self.binding, source, &mut put)
             })
         });
-        let raised = match lent {
-            Some(lent) => lent?,
+        let answered = match lent {
+            Some(lent) => lent,
             None => match self.secret {
-                None => answer(&self.binding, Source::Own(&[]), &mut put)?,
+                None => answer(&self.binding, Source::Own(&[]), &mut put),
                 Some(handle) => {
                     let secret = cx.need(handle).await?;
-                    answer(&self.binding, Source::Own(&secret), &mut put)?
+                    answer(&self.binding, Source::Own(&secret), &mut put)
                 }
             },
         };
-        if let Some((presentation, cause)) = raised {
-            crate::cold::raise(cx.services(), &self.binding, presentation, cause);
+        if let Err(err) = answered {
+            if let Some((presentation, cause)) = err.raised {
+                crate::cold::raise(cx.services(), &self.binding, presentation, cause);
+            }
+            return Err(err.fail);
         }
         Ok(())
     }
