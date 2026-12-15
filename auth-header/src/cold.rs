@@ -24,7 +24,7 @@ pub(crate) mod diag {
 }
 
 /// Why a credential presented nothing: the reason its diagnostic gives.
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
 pub(crate) enum Cause {
     /// The credential holds a byte no header value may carry (1.5.5's reason).
     InvalidByte,
