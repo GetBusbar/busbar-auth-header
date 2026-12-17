@@ -8,6 +8,7 @@
 //! recorded. Host crypto is a deterministic stand-in (see `Fixed`): a transcript never depends on keys or
 //! randomness, and a test can build the digest a setting must hold by hand.
 
+use std::cell::RefCell;
 use std::fmt::Write as _;
 
 use busbar_plugin_sdk::auth as aw;
@@ -16,7 +17,9 @@ use busbar_plugin_sdk::ffi::host::{ChainBufs, OpenAnswer, OutLease, Resumed, Sta
 use busbar_plugin_sdk::ffi::image::Admitted;
 use busbar_plugin_sdk::ffi::LinkedPlugin;
 use busbar_plugin_sdk::host::{alg, Host};
-use busbar_plugin_sdk::host_side::host_vt::{host, CryptoOut, HostCrypto, Req, StreamDigest};
+use busbar_plugin_sdk::host_side::host_vt::{
+    host, set_log_sink, CryptoOut, HostCrypto, Req, StreamDigest,
+};
 use busbar_plugin_sdk::records::tag;
 use busbar_plugin_sdk::types::{Call, Status};
 
@@ -78,6 +81,29 @@ impl HostCrypto for Fixed {
 }
 
 static HOST: Host = host::<Fixed>();
+
+/// One line the image logged: its level, its declared error number (0 = none) and its text.
+pub type Logged = (u32, u32, String);
+
+thread_local! {
+    /// The lines the image logged on this thread since `logged` last began.
+    static LOGGED: RefCell<Vec<Logged>> = const { RefCell::new(Vec::new()) };
+}
+
+/// The host's log sink in this test process: every line goes to the logging thread's `LOGGED`.
+fn sink(_slot: Option<u32>, level: u32, error: u32, msg: &str) {
+    LOGGED.with_borrow_mut(|lines| lines.push((level, error, msg.to_owned())));
+}
+
+/// Runs `f` (crossings into the linked image, on this thread) and returns its result with every line the image
+/// logged through the host while it ran, in order. The sink is process-wide and installed once; lines are kept per
+/// thread, so tests running in parallel never see each other's lines.
+pub fn logged<R>(f: impl FnOnce() -> R) -> (R, Vec<Logged>) {
+    set_log_sink(sink);
+    LOGGED.with_borrow_mut(Vec::clear);
+    let r = f();
+    (r, LOGGED.take())
+}
 
 /// The answer block every crossing writes into (16 MiB, the reply cap).
 const MAX_OUT: usize = 16 << 20;
