@@ -347,7 +347,10 @@ fn omission_warnings_name_the_field_without_predicting_a_401() {
             .expect_err("unpresentable own credential must fail closed");
         assert_eq!(err.fail.code(), refused::R_CONFIG, "{name}");
         let text = err.raised.expect("a note is raised").text;
-        assert!(text.contains("omitting") && text.ends_with(field), "{text}");
+        assert!(
+            text.contains("refusing the call") && text.ends_with(field),
+            "{text}"
+        );
         assert!(!text.contains("401"), "{text}");
     }
 }
@@ -363,28 +366,28 @@ fn the_diagnostic_lines_are_worded_exactly() {
             r#"{"header":"x-api-key"}"#,
             diag::APIKEY_INVALID_BYTES,
             "egress credential contains invalid header bytes (",
-            "); omitting auth header. header=x-api-key",
+            "); refusing the call. header=x-api-key",
         ),
         (
             style::BEARER,
             "{}",
             diag::AUTH_INVALID_HEADER_BYTES,
             "authorization credential contains invalid header bytes (",
-            "); omitting auth header. header=authorization",
+            "); refusing the call. header=authorization",
         ),
         (
             style::QUERY_KEY,
             r#"{"param":"key"}"#,
             diag::APIKEY_INVALID_BYTES,
             "egress credential contains invalid bytes (",
-            "); omitting the auth query parameter. param=key",
+            "); refusing the call. param=key",
         ),
         (
             style::API_KEY,
             family,
             diag::CREDENTIAL_INVALID_BYTES,
             "auth credential contains bytes invalid for an HTTP header value (",
-            "); omitting the credential header. header=x-api-key",
+            "); refusing the call. header=x-api-key",
         ),
     ];
     for (name, settings, number, head, tail) in cases {
@@ -422,17 +425,23 @@ fn an_invalid_utf8_caller_with_no_matching_family_names_the_passthrough_header()
     assert_eq!(
         raised.text,
         "auth credential contains bytes invalid for an HTTP header value (not valid UTF-8); \
-         omitting the credential header. header=x-caller"
+         refusing the call. header=x-caller"
     );
 }
 
-/// An own credential that is not UTF-8 is REFUSED R_CONFIG, naming the field only.
+/// An own credential that is not UTF-8 is REFUSED R_CONFIG and raises its structured diagnostic.
 #[test]
 fn an_own_credential_that_is_not_utf8_is_refused() {
     let err = own(&header(style::BEARER, "{}"), &[0xff]).expect_err("refused");
     assert_eq!(err.fail.code(), refused::R_CONFIG);
     assert_eq!(err.fail.text(), "credential: the credential is not UTF-8");
-    assert!(err.raised.is_none());
+    let raised = err.raised.expect("a note is raised");
+    assert_eq!(raised.number, diag::AUTH_INVALID_HEADER_BYTES);
+    assert_eq!(
+        raised.text,
+        "authorization credential contains invalid header bytes (not valid UTF-8); \
+         refusing the call. header=authorization"
+    );
 }
 
 #[test]
@@ -631,5 +640,41 @@ fn canonical_bearer_passthrough_borrows_original_value_without_restaging() {
             "authorization".into(),
             "Bearer caller-token".into()
         )]
+    );
+}
+
+/// `credential.$secret` accepts the exact 1..=65535 handle range and refuses 0 or 65536.
+#[test]
+fn secret_handle_bounds_are_enforced() {
+    for bad in [0u32, 65536] {
+        let cfg = format!(r#"{{"style":"bearer","credential":{{"$secret":{bad}}}}}"#);
+        let (code, text) = refusal(&cfg);
+        assert_eq!(code, refused::R_CONFIG, "{bad}");
+        assert!(
+            text.contains("out of range (expected 1..=65535)"),
+            "{bad}: {text}"
+        );
+    }
+    for good in [1u32, 65535] {
+        let cfg = format!(r#"{{"style":"bearer","credential":{{"$secret":{good}}}}}"#);
+        let h = Header::from_config(cfg.as_bytes()).expect("in-range handle accepted");
+        assert_eq!(h.secret.map(|s| s.0), Some(good));
+    }
+}
+
+/// An `api-key` binding that customizes only `own` keeps the style default header (`api-key`)
+/// for passthrough credentials rather than routing them to the `own` header.
+#[test]
+fn own_only_api_key_binding_uses_style_default_for_passthrough() {
+    let h = header(style::API_KEY, r#"{"own":{"header":"x-own-only"}}"#);
+    let own_out = own(&h, b"own-secret").expect("own presented");
+    assert_eq!(
+        own_out.fields,
+        vec![(SET_HEADER, "x-own-only".into(), "own-secret".into())]
+    );
+    let pass_out = lent(&h, "x-inbound", b"caller-secret");
+    assert_eq!(
+        pass_out.fields,
+        vec![(SET_HEADER, "api-key".into(), "caller-secret".into())]
     );
 }
