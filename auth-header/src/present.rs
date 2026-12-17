@@ -208,7 +208,17 @@ impl Binding {
         if value.is_empty() {
             return Presented::Absent;
         }
-        if !is_legal_header_value(value) {
+        // RFC 7617 §2 forbids ASCII control characters (including HTAB) in Basic passwords: an own
+        // Basic password takes that stricter rule in place of the header rule, in one pass.
+        let basic_own = presentation.header.is_none() && mode == Mode::Own && self.user.is_some();
+        let legal = if basic_own {
+            !value
+                .bytes()
+                .fold(false, |ctl, b| ctl | b.is_ascii_control())
+        } else {
+            is_legal_header_value(value)
+        };
+        if !legal {
             return Presented::Unpresentable(presentation);
         }
         match (&presentation.header, mode, &self.user) {
@@ -216,13 +226,6 @@ impl Binding {
             // A basic binding reads no family table and no presentation setting, so its own
             // credential is always presented here; a caller's forwards as a bearer.
             (None, Mode::Own, Some(user)) => {
-                // RFC 7617 §2 forbids ASCII control characters (including HTAB) in Basic passwords.
-                if value
-                    .bytes()
-                    .fold(false, |ctl, b| ctl | b.is_ascii_control())
-                {
-                    return Presented::Unpresentable(presentation);
-                }
                 with_basic(user, value, |basic| emit(BEARER_HEADER, basic));
             }
             (None, ..) => {
