@@ -106,7 +106,7 @@ pub enum Presented<'a> {
     Sent,
     /// No credential (blank, or trimmed to nothing): no field, and no fault.
     Absent,
-    /// It holds a byte no header value may carry: no field. The presentation that omitted it names
+    /// It holds a byte no header value may carry: no field. The presentation that refused it names
     /// the diagnostic.
     Unpresentable(&'a Presentation),
 }

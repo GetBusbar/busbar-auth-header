@@ -134,12 +134,20 @@ pub(crate) fn answer<'a>(
     mut put: impl FnMut(Put<'_>) -> Result<(), Full>,
 ) -> Result<(), AnswerError<'a>> {
     let (credential, mode, canonical_bearer) = match source {
-        Source::Own(bytes) => {
-            let credential = std::str::from_utf8(bytes).map_err(|_| {
-                Fail::refused_because(refused::R_CONFIG, "credential: the credential is not UTF-8")
-            })?;
-            (credential, Mode::Own, None)
-        }
+        Source::Own(bytes) => match std::str::from_utf8(bytes) {
+            Ok(credential) => (credential, Mode::Own, None),
+            Err(_) => {
+                let lead = bytes.utf8_chunks().next().map_or("", |chunk| chunk.valid());
+                let (presentation, _) = binding.presentation(lead, Mode::Own);
+                return Err(AnswerError {
+                    fail: Fail::refused_because(
+                        refused::R_CONFIG,
+                        "credential: the credential is not UTF-8",
+                    ),
+                    raised: Some((presentation, Cause::NotUtf8)),
+                });
+            }
+        },
         Source::Caller { header, value } => {
             let (token, canonical_bearer) = caller_token(header, value);
             match std::str::from_utf8(token) {

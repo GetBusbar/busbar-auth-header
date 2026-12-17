@@ -4,8 +4,8 @@
     "number": 4030,
     "plugin": "busbar-auth-header",
     "slug": "credential-invalid-bytes",
-    "title": "Auth credential contains invalid header bytes (credential header omitted)",
-    "summary": "A credential under a binding with a nonempty credential-family table contains a disallowed control byte, such as a trailing newline, or a forwarded caller credential contains invalid UTF-8. The plugin omits the credential header and logs its name and the reason at WARN on the outbound call, even when no family prefix matches. The upstream may reject the request.",
+    "title": "Auth credential contains invalid header bytes (call refused)",
+    "summary": "A credential under a binding with a nonempty credential-family table contains a disallowed control byte, such as a trailing newline, or invalid UTF-8. The plugin refuses the call (R_CONFIG for an own credential, R_BAD_CREDENTIAL for a caller credential) and logs its name and the reason at WARN on the outbound call, even when no family prefix matches.",
     "action": "For an own credential, correct the configured secret at its source. For a caller credential, have the caller supply a replacement. Use valid UTF-8 and remove disallowed control bytes.",
     "since": "1.6.0"
   },
@@ -14,8 +14,8 @@
     "number": 4032,
     "plugin": "busbar-auth-header",
     "slug": "egress-credential-invalid-bytes",
-    "title": "Egress credential contains invalid bytes (header or query parameter omitted)",
-    "summary": "The credential for a query parameter or a raw header under a binding with no family rows contains a disallowed control byte, such as a trailing newline, or a forwarded caller credential contains invalid UTF-8. The plugin omits the field and logs its name (header= or param=) and the reason at WARN on the outbound call. The upstream may reject the request. Before 1.6.0 this warning used core's BUSBAR-4013.",
+    "title": "Egress credential contains invalid bytes (call refused)",
+    "summary": "The credential for a query parameter or a raw header under a binding with no family rows contains a disallowed control byte, such as a trailing newline, or invalid UTF-8. The plugin refuses the call (R_CONFIG for an own credential, R_BAD_CREDENTIAL for a caller credential) and logs its name (header= or param=) and the reason at WARN on the outbound call. Before 1.6.0 this warning used core's BUSBAR-4013.",
     "action": "For an own credential, correct the configured secret at its source. For a caller credential, have the caller supply a replacement. Use valid UTF-8 and remove disallowed control bytes.",
     "since": "1.6.0"
   },
@@ -24,8 +24,8 @@
     "number": 4033,
     "plugin": "busbar-auth-header",
     "slug": "bearer-invalid-header-bytes",
-    "title": "Authorization credential contains invalid header bytes (authorization header omitted)",
-    "summary": "A credential for a Bearer or Basic presentation under a binding with no family rows contains a disallowed control byte, such as a trailing newline, or a forwarded caller credential contains invalid UTF-8. The plugin omits the authorization header and logs its name (header=authorization) and the reason at WARN on the outbound call. The upstream may reject the request. Before 1.6.0 this warning used core's BUSBAR-7087.",
+    "title": "Authorization credential contains invalid header bytes (call refused)",
+    "summary": "A credential for a Bearer or Basic presentation under a binding with no family rows contains a disallowed control byte, such as a trailing newline, or invalid UTF-8. The plugin refuses the call (R_CONFIG for an own credential, R_BAD_CREDENTIAL for a caller credential) and logs its name (header=authorization) and the reason at WARN on the outbound call. Before 1.6.0 this warning used core's BUSBAR-7087.",
     "action": "For an own credential, correct the configured secret at its source. For a caller credential, have the caller supply a replacement. Use valid UTF-8 and remove disallowed control bytes.",
     "since": "1.6.0"
   }
