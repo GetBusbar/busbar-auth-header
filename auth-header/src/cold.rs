@@ -13,28 +13,28 @@ use crate::present::{Binding, Presentation, BEARER_HEADER};
 /// of a `docs/diagnostics.json` row. 4013 and 7087 were core's retired numbers, raised by this
 /// plugin before 1.6.0; it now takes its own (4032, 4033) beside its 4030.
 pub(crate) mod diag {
-    /// A credential-family table's credential omitted for invalid bytes.
+    /// A credential-family table's credential refused for invalid bytes.
     pub const CREDENTIAL_INVALID_BYTES: u16 = 4030;
-    /// A static header, or a query parameter, omitted for invalid bytes (the named value,
+    /// A static header, or a query parameter, refused for invalid bytes (the named value,
     /// `header=` or `param=`, tells the two apart).
     pub const APIKEY_INVALID_BYTES: u16 = 4032;
-    /// An `authorization` credential (a bearer, or a basic binding's own password) omitted for
+    /// An `authorization` credential (a bearer, or a basic binding's own password) refused for
     /// invalid bytes.
     pub const AUTH_INVALID_HEADER_BYTES: u16 = 4033;
 }
 
-/// Why a credential presented nothing: the reason its diagnostic gives.
+/// Why a credential could not be presented: the reason its diagnostic gives.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Cause {
     /// The credential holds a byte no header value may carry (1.5.5's reason).
     InvalidByte,
-    /// A caller's credential is not valid UTF-8.
+    /// A credential is not valid UTF-8.
     NotUtf8,
 }
 
 /// The diagnostic for a credential `presentation` could not present under `binding`: its error
 /// number, then the message and the line's named values as ` name=value` (the field the credential would
-/// have ridden in, a header or a parameter, and the reason; never credential bytes). A caller credential that is
+/// have ridden in, a header or a parameter, and the reason; never credential bytes). A credential that is
 /// not valid UTF-8 says so, in place of 1.5.5's reason (it need hold no control character).
 #[cold]
 #[inline(never)]
@@ -47,22 +47,22 @@ pub(crate) fn line(binding: &Binding, presentation: &Presentation, cause: Cause)
     if binding.query {
         (
             diag::APIKEY_INVALID_BYTES,
-            format!("egress credential contains invalid bytes ({control}); omitting the auth query parameter. param={field}"),
+            format!("egress credential contains invalid bytes ({control}); refusing the call. param={field}"),
         )
     } else if !binding.families.is_empty() {
         (
             diag::CREDENTIAL_INVALID_BYTES,
-            format!("auth credential contains bytes invalid for an HTTP header value ({family}); omitting the credential header. header={field}"),
+            format!("auth credential contains bytes invalid for an HTTP header value ({family}); refusing the call. header={field}"),
         )
     } else if presentation.header.is_some() {
         (
             diag::APIKEY_INVALID_BYTES,
-            format!("egress credential contains invalid header bytes ({control}); omitting auth header. header={field}"),
+            format!("egress credential contains invalid header bytes ({control}); refusing the call. header={field}"),
         )
     } else {
         (
             diag::AUTH_INVALID_HEADER_BYTES,
-            format!("authorization credential contains invalid header bytes ({control}); omitting auth header. header={field}"),
+            format!("authorization credential contains invalid header bytes ({control}); refusing the call. header={field}"),
         )
     }
 }

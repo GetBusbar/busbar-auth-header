@@ -81,3 +81,18 @@ fn the_wire_is_the_recorded_golden() {
         "the wire moved; this image answers:\n<<<GOLDEN\n{wire}GOLDEN>>>"
     );
 }
+
+#[test]
+fn multiple_caller_credential_lines_present_only_the_first() {
+    let plugin = &busbar_auth_header::PLUGIN;
+    let settings = br#"{"style":"api-key","settings":{"header":"x-api-key"}}"#;
+    let two_lines = [request(&[
+        ("x-api-key", b"first-valid"),
+        ("x-api-key", b"bad\nsecond"),
+    ])];
+    let one_line = [request(&[("x-api-key", b"first-valid")])];
+    assert_eq!(
+        golden::auth(plugin, settings, &two_lines, secret(b"")),
+        golden::auth(plugin, settings, &one_line, secret(b"")),
+    );
+}
