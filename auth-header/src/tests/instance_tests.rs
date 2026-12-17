@@ -491,6 +491,33 @@ fn unknown_nested_fields_are_named_on_one_line_without_their_values() {
     }
 }
 
+/// AN EXPLICIT `"trim_start": null` IS REFUSED, unlike a null `header` or a null top-level setting:
+/// `trim_start` is a plain flag, so null is not "absent" and never opens with trimming silently
+/// off. `from_config` is the one judgement `check` and `open` share, so both refuse it R_CONFIG,
+/// naming the setting that holds it.
+#[test]
+fn an_explicit_null_trim_start_is_refused_by_check_and_open() {
+    for (settings, setting) in [
+        (r#"{"own":{"header":"x-key","trim_start":null}}"#, "own"),
+        (
+            r#"{"passthrough":{"header":"x-key","trim_start":null}}"#,
+            "passthrough",
+        ),
+        (
+            r#"{"families":[{"prefix":"sk-","header":"x-key","trim_start":null}]}"#,
+            "families",
+        ),
+    ] {
+        let config = format!(r#"{{"style":"api-key","settings":{settings}}}"#);
+        let (code, text) = refusal(&config);
+        assert_eq!(code, refused::R_CONFIG, "{config}");
+        assert!(
+            text.contains(&format!("outbound auth setting `{setting}` is invalid")),
+            "{text}"
+        );
+    }
+}
+
 /// The config judgement: the shape, then the style, then the settings, in the refusal's own words.
 #[test]
 fn the_config_judgement_refuses_by_name() {
