@@ -298,9 +298,25 @@ fn an_unpresentable_credential_fails_closed_and_raises_its_number() {
     let err = own(&header(style::QUERY_KEY, r#"{"param":"key"}"#), b"k\n")
         .expect_err("own query-key with newline must fail closed");
     assert_eq!(err.fail.code(), refused::R_CONFIG);
+    assert_eq!(
+        err.fail.text(),
+        "credential: the credential contains invalid query parameter bytes"
+    );
     let raised = err.raised.expect("a note is raised");
     assert_eq!(raised.number, diag::APIKEY_INVALID_BYTES);
     assert!(raised.text.contains("param=key"), "{}", raised.text);
+
+    let err = lent_result(
+        &header(style::QUERY_KEY, r#"{"param":"key"}"#),
+        "x-api-key",
+        b"k\n",
+    )
+    .expect_err("caller query-key with newline must fail closed");
+    assert_eq!(err.fail.code(), refused::R_BAD_CREDENTIAL);
+    assert_eq!(
+        err.fail.text(),
+        "credential: the caller credential contains invalid query parameter bytes"
+    );
 
     let err = lent_result(
         &header(style::BEARER, "{}"),
@@ -589,8 +605,12 @@ fn a_legacy_config_settles_with_its_style_secret_handle_and_settings() {
 fn an_instances_debug_never_prints_a_credential() {
     let h = Header::from_config(br#"{"style":"bearer","credential":{"$secret":7}}"#).unwrap();
     assert_eq!(h.secret.map(|s| s.0), Some(7));
+    // Present canaries through the instance first, so anything it kept would be printed.
+    own(&h, b"sk-canary-own").expect("the own canary presents");
+    lent(&h, "authorization", b"Bearer sk-canary-caller");
     let shown = format!("{h:?}");
     assert!(!shown.contains("sk-"), "{shown}");
+    assert!(!shown.contains("canary"), "{shown}");
 }
 
 /// The styles (the three of 1.6.0, then `basic`) are exactly those the describe states, each

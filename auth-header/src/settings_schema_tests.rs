@@ -61,6 +61,9 @@ fn the_schema_matches_the_config_judgement() {
         ),
         (json!([]), false),
         (Value::Null, false),
+        // An explicit null is not omission: both levels refuse it.
+        (json!({"style": "bearer", "settings": null}), false),
+        (json!({"style": "bearer", "credential": null}), false),
     ]);
     let schema: Value = serde_json::from_str(SETTINGS_SCHEMA).unwrap();
     for key in schema["properties"]["settings"]["properties"]
