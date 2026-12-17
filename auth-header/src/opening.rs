@@ -375,7 +375,7 @@ pub(crate) fn indexed(
         .map(String::len)
         .filter(|&n| n != 0)
         .collect();
-    prefix_lengths.sort_unstable();
+    prefix_lengths.sort();
     prefix_lengths.dedup();
     Binding {
         families: by_prefix,

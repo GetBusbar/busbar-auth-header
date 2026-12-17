@@ -101,7 +101,7 @@ and no lent caller credential.
 
 | credential | condition | result |
 |---|---|---|
-| own | not valid UTF-8 | refused `R_CONFIG` (`credential: the credential is not UTF-8`) |
+| own | not valid UTF-8 | refused `R_CONFIG` (`credential: the credential is not UTF-8`), and a WARN diagnostic is logged |
 | own | fails the byte check | refused `R_CONFIG`, and a WARN diagnostic is logged |
 | caller | not valid UTF-8 | refused `R_BAD_CREDENTIAL`, and a WARN diagnostic is logged |
 | caller | fails the byte check | refused `R_BAD_CREDENTIAL`, and a WARN diagnostic is logged |
