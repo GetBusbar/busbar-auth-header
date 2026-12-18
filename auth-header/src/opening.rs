@@ -12,10 +12,13 @@
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fmt::{self, Write};
+use std::marker::PhantomData;
 
 use busbar_plugin_sdk::host::{level, HostExt};
 use busbar_plugin_sdk::http1;
-use serde::de::DeserializeOwned;
+use serde::de::value::MapAccessDeserializer;
+use serde::de::{DeserializeOwned, MapAccess, Visitor};
+use serde::{Deserialize, Deserializer};
 use sonic_rs::LazyValue;
 
 use crate::present::{
@@ -128,6 +131,26 @@ fn field<T: DeserializeOwned>(m: &Settings<'_>, key: &str) -> Result<Option<T>, 
                 decode_words(&e)
             ))
         }),
+    }
+}
+
+/// `T` read from a JSON object only: sonic-rs would also read a derived struct from a positional
+/// array (`"own":[]`), so any other JSON value is refused as the wrong type.
+struct Obj<T>(T);
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for Obj<T> {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct Map<T>(PhantomData<T>);
+        impl<'de, T: Deserialize<'de>> Visitor<'de> for Map<T> {
+            type Value = T;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a JSON object")
+            }
+            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<T, A::Error> {
+                T::deserialize(MapAccessDeserializer::new(map))
+            }
+        }
+        d.deserialize_map(Map(PhantomData)).map(Obj)
     }
 }
 
@@ -328,7 +351,11 @@ fn bind(style: &str, m: &Settings<'_>) -> Result<Binding, Refusal> {
         Presentation::raw(text(m, "header")?.unwrap_or_else(|| style.to_owned()))
     };
     header_name(format_args!("header"), &mut default)?;
-    let mut families = field::<Vec<Family>>(m, "families")?.unwrap_or_default();
+    let mut families: Vec<Family> = field::<Vec<Obj<Family>>>(m, "families")?
+        .unwrap_or_default()
+        .into_iter()
+        .map(|row| row.0)
+        .collect();
     for (i, family) in families.iter_mut().enumerate() {
         if family.prefix.trim().is_empty() {
             return Err(blank(format_args!("families[{i}].prefix")));
@@ -342,11 +369,11 @@ fn bind(style: &str, m: &Settings<'_>) -> Result<Binding, Refusal> {
         }
         judge(format_args!("families[{i}]"), &mut family.presented)?;
     }
-    let mut own = field::<Presentation>(m, "own")?;
+    let mut own = field::<Obj<Presentation>>(m, "own")?.map(|o| o.0);
     if let Some(presentation) = &mut own {
         judge(format_args!("own"), presentation)?;
     }
-    let mut passthrough = field::<Presentation>(m, "passthrough")?;
+    let mut passthrough = field::<Obj<Presentation>>(m, "passthrough")?.map(|o| o.0);
     if let Some(presentation) = &mut passthrough {
         judge(format_args!("passthrough"), presentation)?;
     }

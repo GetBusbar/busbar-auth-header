@@ -242,6 +242,18 @@ fn an_unknown_style_or_malformed_settings_is_refused() {
         lines(open(API_KEY, Some("k"), r#"{"families":[{"header":"x"}]}"#).0),
         ["settings: outbound auth setting `families` is invalid: missing field `prefix`"]
     );
+    // A presentation or family row is an object: a positional array is the wrong type.
+    for (settings, key) in [
+        (r#"{"header":"x-api-key","own":[]}"#, "own"),
+        (r#"{"passthrough":["x-key",true]}"#, "passthrough"),
+        (r#"{"families":[["sk-","x-key"]]}"#, "families"),
+    ] {
+        assert_eq!(
+            lines(open(API_KEY, Some("k"), settings).0),
+            [format!("settings: outbound auth setting `{key}` is invalid: a field is missing or has the wrong type (the decoder's text is withheld)")],
+            "{settings}"
+        );
+    }
     assert_eq!(
         lines(open("sigv4", Some("k"), "{}").0),
         ["settings: outbound auth style `sigv4` is not served by this plugin"],
@@ -286,8 +298,12 @@ fn binding_debug_does_not_reveal_its_sealed_credential() {
     let binding = open(BEARER, Some("operator-key"), "{}")
         .0
         .expect("the binding opens");
-    assert!(!format!("{:?}", binding.binding).contains("operator-key"));
+    // Present both credentials through the binding first, so anything it kept would be printed.
     assert_eq!(binding.own()[0].1, "Bearer operator-key");
+    assert_eq!(binding.passthrough("caller-key")[0].1, "Bearer caller-key");
+    let shown = format!("{:?}", binding.binding);
+    assert!(!shown.contains("operator-key"), "{shown}");
+    assert!(!shown.contains("caller-key"), "{shown}");
 }
 
 /// A SETTINGS-SUPPLIED HEADER NAME IS AN RFC 9110 TOKEN, or the binding is refused at open, naming
@@ -478,8 +494,14 @@ fn a_nonblank_credential_keeps_its_bytes_unless_its_raw_trim_is_selected() {
             "passthrough {style} {settings}"
         );
     }
-    for style in [BEARER, API_KEY, QUERY_KEY] {
-        let (b, notes) = open(style, Some(" \t "), "{}");
+    // `basic` too: its tab-refusing password check must not run before the blank check.
+    for (style, settings) in [
+        (BEARER, "{}"),
+        (API_KEY, "{}"),
+        (QUERY_KEY, "{}"),
+        (BASIC, r#"{"user":"u"}"#),
+    ] {
+        let (b, notes) = open(style, Some(" \t "), settings);
         let b = b.expect("opens");
         assert!(
             b.own().is_empty(),

@@ -113,7 +113,7 @@ trailing newline` under a binding with a family table) and `not valid UTF-8` for
 ## Configuration (1.6.0 YAML)
 
 An outbound binding has the shape `{style, credential?, settings?}`; unknown top-level keys are
-refused. `credential` is a Busbar secret reference (core hands the plugin `{"$secret": n}`, with
+refused, as is an explicit `null` `credential` or `settings` (omit the key instead). `credential` is a Busbar secret reference (core hands the plugin `{"$secret": n}`, with
 `n` in `1..=65535`). Omit it for a binding that only forwards the caller's credential. For example,
 an `api-key` binding whose key comes from an environment variable through the linked `env`
 secret source:

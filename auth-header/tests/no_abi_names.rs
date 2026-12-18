@@ -128,14 +128,29 @@ fn tokens(src: &str) -> Vec<(usize, Tok)> {
                 while let Some(c) = chars.next_if(|c| c.is_alphanumeric() || *c == '_') {
                     word.push(c);
                 }
-                if matches!(word.as_str(), "r" | "br") && matches!(chars.peek(), Some('#' | '"')) {
+                if matches!(word.as_str(), "r" | "br") {
+                    // A raw string only when the hashes are followed by its opening quote.
+                    let mut look = chars.clone();
                     let mut hashes = 0;
-                    while chars.next_if_eq(&'#').is_some() {
+                    while look.next_if_eq(&'#').is_some() {
                         hashes += 1;
                     }
-                    chars.next();
-                    skip_string(&mut chars, &mut line, hashes);
-                    continue;
+                    if look.next_if_eq(&'"').is_some() {
+                        chars = look;
+                        skip_string(&mut chars, &mut line, hashes);
+                        continue;
+                    }
+                    // A raw identifier (`r#type`) is its name without the `r#`.
+                    if word == "r"
+                        && hashes == 1
+                        && look.peek().is_some_and(|c| c.is_alphabetic() || *c == '_')
+                    {
+                        chars.next();
+                        word.clear();
+                        while let Some(c) = chars.next_if(|c| c.is_alphanumeric() || *c == '_') {
+                            word.push(c);
+                        }
+                    }
                 }
                 out.push((line, Tok::Word(word)));
             }
@@ -193,6 +208,19 @@ fn scan_dir(dir: &std::path::Path, found: &mut Vec<String>) {
             }
         }
     }
+}
+
+#[test]
+fn raw_identifiers_do_not_open_a_raw_string() {
+    let after = "fn r#type() {}\nuse busbar_plugin_sdk::records;\n";
+    assert_eq!(scan(after), [(2, "busbar_plugin_sdk::records".to_owned())]);
+    let raw_segment = "use busbar_plugin_sdk::r#records;";
+    assert_eq!(
+        scan(raw_segment),
+        [(1, "busbar_plugin_sdk::records".to_owned())]
+    );
+    assert!(scan(r##"let s = r#"busbar_plugin_sdk::records"#;"##).is_empty());
+    assert!(scan(r#"let s = br"busbar_plugin_sdk::records";"#).is_empty());
 }
 
 #[test]

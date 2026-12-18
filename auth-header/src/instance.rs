@@ -35,12 +35,22 @@ pub(crate) const STYLES: [&str; 4] = [
 #[serde(deny_unknown_fields)]
 struct Config<'a> {
     style: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "present_value")]
     credential: Option<SecretRef>,
     /// The settings' own JSON text, borrowed from the config (no re-serialised copy): the style
     /// judges it.
-    #[serde(default, borrow)]
+    #[serde(default, borrow, deserialize_with = "present_value")]
     settings: Option<sonic_rs::LazyValue<'a>>,
+}
+
+/// A field that is written is decoded as written: only omission means absent, so an explicit
+/// `null` is refused (as the schema refuses it) rather than read as `None`.
+fn present_value<'de, D, T>(d: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    T::deserialize(d).map(Some)
 }
 
 /// `{"$secret": n}`, the position core wrote for the credential (IF §6.3, §12.7).
@@ -180,14 +190,23 @@ pub(crate) fn answer<'a>(
     written?;
     match presented {
         Presented::Unpresentable(presentation) => {
-            let fail = match mode {
-                Mode::Own => Fail::refused_because(
+            // The refusal names the field the credential rides in, as its diagnostic does.
+            let fail = match (mode, binding.query) {
+                (Mode::Own, false) => Fail::refused_because(
                     refused::R_CONFIG,
                     "credential: the credential contains invalid header bytes",
                 ),
-                Mode::Passthrough => Fail::refused_because(
+                (Mode::Own, true) => Fail::refused_because(
+                    refused::R_CONFIG,
+                    "credential: the credential contains invalid query parameter bytes",
+                ),
+                (Mode::Passthrough, false) => Fail::refused_because(
                     refused::R_BAD_CREDENTIAL,
                     "credential: the caller credential contains invalid header bytes",
+                ),
+                (Mode::Passthrough, true) => Fail::refused_because(
+                    refused::R_BAD_CREDENTIAL,
+                    "credential: the caller credential contains invalid query parameter bytes",
                 ),
             };
             Err(AnswerError {

@@ -47,13 +47,13 @@ allow-wildcard-paths = true
 # version outside the line(s) busbar's own Cargo.lock resolves it to, at the pin. A range a
 # [bans].deny row already bans is listed once, as that row.
 deny = [
-    # ONE Ed25519 = ed25519-dalek 2 (ARCHITECT ruling 2026-10-02; mirrors busbar deny.toml): no older
+    # ONE Ed25519 = ed25519-dalek 3 (ARCHITECT ruling 2026-10-02; mirrors busbar deny.toml): no older
     # dalek and no other Ed25519 implementation may enter a plugin's closure.
-    { crate = "ed25519-dalek@1", reason = "ONE Ed25519: ed25519-dalek 2" },
-    { crate = "ed25519-dalek@0", reason = "ONE Ed25519: ed25519-dalek 2" },
-    { crate = "ed25519-compact", reason = "ONE Ed25519: ed25519-dalek 2" },
-    { crate = "ed25519-zebra", reason = "ONE Ed25519: ed25519-dalek 2" },
-    { crate = "ed25519-consensus", reason = "ONE Ed25519: ed25519-dalek 2" },
+    { crate = "ed25519-dalek@1", reason = "ONE Ed25519: ed25519-dalek 3" },
+    { crate = "ed25519-dalek@0", reason = "ONE Ed25519: ed25519-dalek 3" },
+    { crate = "ed25519-compact", reason = "ONE Ed25519: ed25519-dalek 3" },
+    { crate = "ed25519-zebra", reason = "ONE Ed25519: ed25519-dalek 3" },
+    { crate = "ed25519-consensus", reason = "ONE Ed25519: ed25519-dalek 3" },
     # BEGIN RENDERED by `busbar-release plugin heal` from GetBusbar/busbar 407f4613352ef2960984e4876fde31ce5a633e15 deny.toml [bans] deny: the dynamic-library loader rows (LR-123), as core bans them; a hand edit inside is overwritten
     { crate = "libloading", wrappers = ["busbar-ffi"], reason = "dynamic libraries load only through busbar-ffi's door to an image (feature loader), the one unsafe crate, driven by busbar-plugin-loader's stage" },
     { crate = "dlopen", reason = "dynamic libraries load only through busbar-plugin-loader's stage" },
@@ -210,25 +210,10 @@ deny = [
 # explicit dependency-policy exceptions do not pre-authorize absent versions. Inherited core
 # duplicate semver lines emit only exact versions currently locked by this plugin.
 skip = [
-    { crate = "base64@0.23", reason = "pem 4 via rcgen (busbar-crypto-backend tls), as busbar core's deny.toml skips it; base64 0.22 comes from busbar-contract and serde-saphyr" },
-    { crate = "block-buffer@0.10.4", reason = "busbar's own lock holds this duplicate" },
-    { crate = "block-buffer@0.12.1", reason = "busbar's own lock holds this duplicate" },
-    { crate = "cpufeatures@0.2.17", reason = "busbar's own lock holds this duplicate" },
-    { crate = "cpufeatures@0.3.0", reason = "busbar's own lock holds this duplicate" },
-    { crate = "crypto-common@0.1.7", reason = "busbar's own lock holds this duplicate" },
-    { crate = "crypto-common@0.2.2", reason = "busbar's own lock holds this duplicate" },
-    { crate = "digest@0.10.7", reason = "busbar's own lock holds this duplicate" },
-    { crate = "digest@0.11.3", reason = "busbar's own lock holds this duplicate" },
-    { crate = "getrandom@0.2.17", reason = "busbar's own lock holds this duplicate" },
     { crate = "getrandom@0.3.4", reason = "busbar's own lock holds this duplicate" },
-    { crate = "getrandom@0.4.3", reason = "busbar's own lock holds this duplicate" },
     { crate = "r-efi@5.3.0", reason = "busbar's own lock holds this duplicate" },
-    { crate = "r-efi@6.0.0", reason = "busbar's own lock holds this duplicate" },
-    { crate = "sha2@0.10.9", reason = "busbar's own lock holds this duplicate" },
-    { crate = "sha2@0.11.1", reason = "busbar's own lock holds this duplicate" },
     { crate = "syn@2.0.117", reason = "busbar's own lock holds this duplicate" },
     { crate = "syn@3.0.3", reason = "busbar's own lock holds this duplicate" },
-    { crate = "windows-sys@0.52.0", reason = "busbar's own lock holds this duplicate" },
     { crate = "windows-sys@0.61.2", reason = "busbar's own lock holds this duplicate" },
 ]
 
