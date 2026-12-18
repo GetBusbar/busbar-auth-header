@@ -186,14 +186,16 @@ fn refused_calls_log_their_diagnostic_and_a_dropped_protocol_its_info_line() {
         "settings.protocol: not a setting of any header style; dropped".to_owned(),
     );
     let legacy = br#"{"style":"api-key","credential":{"$secret":2},"settings":{"protocol":"http","header":"x-key"}}"#;
-    let (_, lines) = golden::logged(|| golden::auth(plugin, legacy, &[], secret(b"")));
+    let (check, open) = golden::opening_logs(plugin, legacy);
+    assert!(!check.contains(&dropped), "check: {check:?}");
     assert_eq!(
-        lines.iter().filter(|line| **line == dropped).count(),
+        open.iter().filter(|line| **line == dropped).count(),
         1,
-        "{lines:?}"
+        "open: {open:?}"
     );
     let current =
         br#"{"style":"api-key","credential":{"$secret":2},"settings":{"header":"x-key"}}"#;
-    let (_, lines) = golden::logged(|| golden::auth(plugin, current, &[], secret(b"")));
-    assert!(!lines.contains(&dropped), "{lines:?}");
+    let (check, open) = golden::opening_logs(plugin, current);
+    assert!(!check.contains(&dropped), "check: {check:?}");
+    assert!(!open.contains(&dropped), "open: {open:?}");
 }

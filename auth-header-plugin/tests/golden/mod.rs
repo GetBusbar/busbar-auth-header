@@ -108,6 +108,22 @@ pub fn logged<R>(f: impl FnOnce() -> R) -> (R, Vec<Logged>) {
 /// The answer block every crossing writes into (16 MiB, the reply cap).
 const MAX_OUT: usize = 16 << 20;
 
+/// Capture just the dry run and the real open, each with its own log window.
+pub fn opening_logs(plugin: &'static LinkedPlugin, settings: &[u8]) -> (Vec<Logged>, Vec<Logged>) {
+    let image = Admitted::linked(plugin).expect("a linked image");
+    let capture = |flags| {
+        let mut lease = OutLease::new(vec![0; MAX_OUT], MAX_OUT).expect("an out lease");
+        let (answer, lines) =
+            logged(|| image.open::<aw::Marker>(&HOST, settings.to_vec(), flags, &mut lease));
+        let OpenAnswer::Done(Status::OK, instance) = answer else {
+            panic!("expected a successful synchronous open with flags {flags}");
+        };
+        assert_eq!(instance.is_some(), flags == 0);
+        lines
+    };
+    (capture(OPEN_DRY_RUN), capture(0))
+}
+
 /// One crossing, recorded as a line. Returns its answer bytes.
 fn cross(log: &mut String, label: &str, f: impl FnOnce(&mut OutLease) -> Status) -> Vec<u8> {
     let mut lease = OutLease::new(vec![0; MAX_OUT], MAX_OUT).expect("an out lease");

@@ -60,6 +60,8 @@ fn the_schema_matches_the_config_judgement() {
             false,
         ),
         (json!([]), false),
+        (json!(["bearer"]), false),
+        (json!({"style": "bearer", "credential": [1]}), false),
         (Value::Null, false),
         // An explicit null is not omission: both levels refuse it.
         (json!({"style": "bearer", "settings": null}), false),
@@ -72,6 +74,31 @@ fn the_schema_matches_the_config_judgement() {
         .keys()
     {
         assert!(opening::known_key(key), "schema invented {key}");
+    }
+}
+
+#[test]
+fn secret_handles_are_integers_by_value() {
+    let schema: Value = serde_json::from_str(SETTINGS_SCHEMA).unwrap();
+    let validator = jsonschema::validator_for(&schema).unwrap();
+    for (number, accepted) in [
+        ("1.0", true),
+        ("1e0", true),
+        ("6.5535E+4", true),
+        ("1.5", false),
+        ("0.0", false),
+        ("65536.0", false),
+        (r#""1""#, false),
+    ] {
+        // Keep the original spelling for the native decoder, including the exponent.
+        let raw = format!(r#"{{"style":"bearer","credential":{{"$secret":{number}}}}}"#);
+        let config: Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(validator.is_valid(&config), accepted, "schema: {raw}");
+        assert_eq!(
+            instance::Header::from_config(raw.as_bytes()).is_ok(),
+            accepted,
+            "judgement: {raw}"
+        );
     }
 }
 

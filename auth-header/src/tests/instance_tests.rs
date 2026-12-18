@@ -649,6 +649,14 @@ fn mounted_secret_with_trailing_newline_fails_closed_across_all_styles() {
     }
 }
 
+#[test]
+fn reply_size_includes_field_padding_and_the_cache_fact() {
+    assert_eq!(reply_size(3, 5).unwrap(), 48);
+    assert_eq!(reply_size(3, 6).unwrap(), 56);
+    assert_eq!(reply_size("authorization".len(), 5007).unwrap(), 5064);
+    assert!(reply_size(1, usize::MAX).is_err());
+}
+
 /// Canonical `Bearer <token>` passthrough emits the borrowed input header slice directly without
 /// restaging, while non-canonical scheme casing still rewrites to `Bearer `.
 #[test]
@@ -702,8 +710,12 @@ fn secret_handle_bounds_are_enforced() {
             "{bad}: {text}"
         );
     }
-    for good in [1u32, 65535] {
-        let cfg = format!(r#"{{"style":"bearer","credential":{{"$secret":{good}}}}}"#);
+    for bad in ["1.00000000000000001", "65534.99999999999999999", "1e999"] {
+        let cfg = format!(r#"{{"style":"bearer","credential":{{"$secret":{bad}}}}}"#);
+        assert_eq!(refusal(&cfg).0, refused::R_CONFIG, "{bad}");
+    }
+    for (number, good) in [("1", 1), ("65535", 65535), ("481290e-1", 48129)] {
+        let cfg = format!(r#"{{"style":"bearer","credential":{{"$secret":{number}}}}}"#);
         let h = Header::from_config(cfg.as_bytes()).expect("in-range handle accepted");
         assert_eq!(h.secret.map(|s| s.0), Some(good));
     }
