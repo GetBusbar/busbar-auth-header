@@ -7,16 +7,18 @@
 //! holds no secret, no cache and no waker. A header binding never mints and never waits on anything
 //! but that one read.
 
+use busbar_plugin_sdk::count::Count;
 use busbar_plugin_sdk::typed::auth::{
     Auth, DescribeAuth, Facts, Input, Methods, Outbound, OutboundIn, Style,
 };
 use busbar_plugin_sdk::typed::{
     refused, Ctx, Describe, Endpoints, Fail, Full, Plugin, SecretHandle, Settled,
 };
+use serde::de::Error as _;
 use serde::Deserialize;
 
 use crate::cold::Cause;
-use crate::opening;
+use crate::opening::{self, Obj};
 use crate::present::{self, Binding, Mode, Presentation, Presented, BEARER_HEADER, BEARER_PREFIX};
 
 /// The four styles this plugin implements: the core vocabulary's `bearer` and `api-key`, plus
@@ -36,7 +38,7 @@ pub(crate) const STYLES: [&str; 4] = [
 struct Config<'a> {
     style: String,
     #[serde(default, deserialize_with = "present_value")]
-    credential: Option<SecretRef>,
+    credential: Option<Obj<SecretRef>>,
     /// The settings' own JSON text, borrowed from the config (no re-serialised copy): the style
     /// judges it.
     #[serde(default, borrow, deserialize_with = "present_value")]
@@ -57,8 +59,18 @@ where
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SecretRef {
-    #[serde(rename = "$secret")]
+    #[serde(rename = "$secret", deserialize_with = "secret_number")]
     n: u32,
+}
+
+/// JSON Schema treats integral decimals and exponents as integers. Read the original
+/// digits so a fraction cannot round to a different handle through floating point.
+fn secret_number<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
+    let raw = sonic_rs::LazyValue::deserialize(d)?;
+    let n = Count::parse(raw.as_raw_str())
+        .and_then(Count::whole_u64)
+        .map_err(D::Error::custom)?;
+    u32::try_from(n).map_err(D::Error::custom)
 }
 
 /// Where the credential to present comes from on one call.
@@ -99,6 +111,16 @@ pub(crate) enum Put<'a> {
     Header(&'a str, &'a [u8]),
     Query(&'a str, &'a [u8]),
     CacheS(u64),
+}
+
+/// Both field kinds use 16 bytes of framing and pad the name and value together
+/// to eight bytes. Include the following 24-byte cache fact before writing either.
+fn reply_size(name_len: usize, value_len: usize) -> Result<usize, Full> {
+    name_len
+        .checked_add(value_len)
+        .and_then(|len| len.checked_next_multiple_of(8))
+        .and_then(|padded| padded.checked_add(16 + 24))
+        .ok_or(Full)
 }
 
 /// The presentation that could not present the credential (with why), if any: the caller logs its diagnostic.
@@ -143,41 +165,35 @@ pub(crate) fn answer<'a>(
     source: Source<'_>,
     mut put: impl FnMut(Put<'_>) -> Result<(), Full>,
 ) -> Result<(), AnswerError<'a>> {
-    let (credential, mode, canonical_bearer) = match source {
-        Source::Own(bytes) => match std::str::from_utf8(bytes) {
-            Ok(credential) => (credential, Mode::Own, None),
-            Err(_) => {
-                let lead = bytes.utf8_chunks().next().map_or("", |chunk| chunk.valid());
-                let (presentation, _) = binding.presentation(lead, Mode::Own);
-                return Err(AnswerError {
-                    fail: Fail::refused_because(
-                        refused::R_CONFIG,
-                        "credential: the credential is not UTF-8",
-                    ),
-                    raised: Some((presentation, Cause::NotUtf8)),
-                });
-            }
-        },
+    let (token, mode, canonical_bearer) = match source {
+        Source::Own(bytes) => (bytes, Mode::Own, None),
         Source::Caller { header, value } => {
             let (token, canonical_bearer) = caller_token(header, value);
-            match std::str::from_utf8(token) {
-                Ok(credential) => (credential, Mode::Passthrough, canonical_bearer),
-                Err(_) => {
-                    // Its valid lead selects the family row, as its whole text would: no copy of
-                    // the credential is made to word a diagnostic.
-                    let lead = token.utf8_chunks().next().map_or("", |chunk| chunk.valid());
-                    let (presentation, _) = binding.presentation(lead, Mode::Passthrough);
-                    return Err(AnswerError {
-                        fail: Fail::refused_because(
-                            refused::R_BAD_CREDENTIAL,
-                            "credential: the caller credential is not UTF-8",
-                        ),
-                        raised: Some((presentation, Cause::NotUtf8)),
-                    });
-                }
-            }
+            (token, Mode::Passthrough, canonical_bearer)
         }
     };
+    let credential = std::str::from_utf8(token).map_err(|_| {
+        // Only family selection needs the valid prefix to name the diagnostic's field.
+        let lead = if binding.families.is_empty() {
+            ""
+        } else {
+            token.utf8_chunks().next().map_or("", |chunk| chunk.valid())
+        };
+        let (presentation, _) = binding.presentation(lead, mode);
+        let fail = match mode {
+            Mode::Own => {
+                Fail::refused_because(refused::R_CONFIG, "credential: the credential is not UTF-8")
+            }
+            Mode::Passthrough => Fail::refused_because(
+                refused::R_BAD_CREDENTIAL,
+                "credential: the caller credential is not UTF-8",
+            ),
+        };
+        AnswerError {
+            fail,
+            raised: Some((presentation, Cause::NotUtf8)),
+        }
+    })?;
     let mut written = Ok(());
     let presented =
         binding.present_with_bearer(credential, mode, canonical_bearer, |name, value| {
@@ -243,7 +259,7 @@ impl Header {
     /// the decoder's error class or a missing or unknown field name. For settings the style
     /// refuses, the refusal carries their `settings:` lines.
     pub(crate) fn from_config(bytes: &[u8]) -> Result<Self, Fail> {
-        let config: Config<'_> = sonic_rs::from_slice(bytes).map_err(|e| {
+        let Obj(config): Obj<Config<'_>> = sonic_rs::from_slice(bytes).map_err(|e| {
             Fail::refused_format(
                 refused::R_CONFIG,
                 format_args!("config: {}", opening::decode_words(&e)),
@@ -256,8 +272,8 @@ impl Header {
         let opened = opening::open_binding(&config.style, settings)
             .map_err(|lines| Fail::refused_because(refused::R_CONFIG, lines))?;
         let secret = match config.credential {
-            Some(c) if (1..=65535).contains(&c.n) => Some(c.n),
-            Some(c) => {
+            Some(Obj(c)) if (1..=65535).contains(&c.n) => Some(c.n),
+            Some(Obj(c)) => {
                 return Err(Fail::refused_format(
                     refused::R_CONFIG,
                     format_args!(
@@ -331,8 +347,14 @@ impl Auth for Header {
         out: &mut Outbound<'_>,
     ) -> Result<(), Fail> {
         let mut put = |put: Put<'_>| match put {
-            Put::Header(name, value) => out.header(name, value),
-            Put::Query(name, value) => out.query(name, value),
+            Put::Header(name, value) => {
+                out.reserve(reply_size(name.len(), value.len())?);
+                out.header(name, value)
+            }
+            Put::Query(name, value) => {
+                out.reserve(reply_size(name.len(), value.len())?);
+                out.query(name, value)
+            }
             Put::CacheS(seconds) => out.cache_s(seconds),
         };
         let lent = req.read(|r| {

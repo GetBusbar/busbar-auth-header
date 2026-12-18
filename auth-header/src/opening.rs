@@ -136,7 +136,7 @@ fn field<T: DeserializeOwned>(m: &Settings<'_>, key: &str) -> Result<Option<T>, 
 
 /// `T` read from a JSON object only: sonic-rs would also read a derived struct from a positional
 /// array (`"own":[]`), so any other JSON value is refused as the wrong type.
-struct Obj<T>(T);
+pub(crate) struct Obj<T>(pub(crate) T);
 
 impl<'de, T: Deserialize<'de>> Deserialize<'de> for Obj<T> {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
