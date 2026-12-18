@@ -181,7 +181,9 @@ fn skip_string(chars: &mut Chars<'_>, line: &mut usize, hashes: usize) {
     while let Some(c) = chars.next() {
         match c {
             '\\' if hashes == 0 => {
-                chars.next();
+                if chars.next() == Some('\n') {
+                    *line += 1;
+                }
             }
             '\n' => *line += 1,
             '"' if (0..hashes).all(|_| chars.next_if_eq(&'#').is_some()) => return,
@@ -208,6 +210,14 @@ fn scan_dir(dir: &std::path::Path, found: &mut Vec<String>) {
             }
         }
     }
+}
+
+#[test]
+fn a_continued_string_counts_its_physical_newline() {
+    let src = r#"let s = "first \
+        second";
+use busbar_plugin_sdk::records;"#;
+    assert_eq!(scan(src), [(3, "busbar_plugin_sdk::records".to_owned())]);
 }
 
 #[test]
