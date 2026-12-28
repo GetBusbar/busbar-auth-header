@@ -246,5 +246,5 @@ conformance harness against the built dynamic library.
 
 ## Contributing & license
 
-See [CONTRIBUTING.md](CONTRIBUTING.md). Licensed under Apache-2.0; see [LICENSE](LICENSE) and
+See [CONTRIBUTING.md](CONTRIBUTING.md) and [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md). Licensed under Apache-2.0; see [LICENSE](LICENSE) and
 [NOTICE](NOTICE).
